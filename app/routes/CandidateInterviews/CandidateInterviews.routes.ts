@@ -47,7 +47,7 @@ type SubmittedAnswer = {
 type CreatedInterview = {
   id: number;
   candidate_id: number;
-  candidate_number: string;
+  candidate_number: string | null;
   first_name: string;
   last_name: string;
   phone_number_1: string;
@@ -59,10 +59,11 @@ const router = Router();
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_CANDIDATE_PHOTOS = 4;
 
 const candidatePhotoUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { files: 3, fileSize: 12 * 1024 * 1024 },
+  limits: { files: MAX_CANDIDATE_PHOTOS, fileSize: 12 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
     if (file.mimetype.startsWith("image/")) {
       callback(null, true);
@@ -77,12 +78,12 @@ const receiveCandidatePhotos = (
   res: Response,
   next: NextFunction,
 ) => {
-  candidatePhotoUpload.array("photos", 3)(req, res, (error) => {
+  candidatePhotoUpload.array("photos", MAX_CANDIDATE_PHOTOS)(req, res, (error) => {
     if (!error) return next();
     const message = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE"
       ? "Chaque photo doit avoir une taille maximale de 12 Mo."
       : error instanceof multer.MulterError && error.code === "LIMIT_FILE_COUNT"
-        ? "Un maximum de trois photos est permis."
+        ? "Un maximum de quatre photos est permis."
         : error instanceof Error ? error.message : "Les photos sont invalides.";
     return res.status(400).json({ error: message });
   });
@@ -328,12 +329,19 @@ router.get("/questions", async (_req, res) => {
 router.use(requireAppRole("main", ["admin"]));
 
 const candidateProfileColumns = `
-  id, name, surname, comments, birth_date::text AS birth_date, age,
+  profile.id, profile.name, profile.surname, comments, birth_date::text AS birth_date, age,
   residence_state, residence_city, interview_location, phone_number_1,
   phone_number_2, civil_status, recommended_by_user_id, relation_with_adviser,
   has_passport, has_driving_license, driving_license_class
 `;
-const candidatePickerColumns = "id, name, surname, phone_number_1, phone_number_2";
+const candidatePickerColumns = "profile.id, name, surname, phone_number_1, phone_number_2";
+
+const candidateRosterView = `
+  FROM candidates_interviews.candidates_info_view profile
+  JOIN (
+    SELECT id, candidate_number FROM candidates_interviews.candidates_info
+  ) numbers ON numbers.id = profile.id
+`;
 
 const isCandidateId = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2147483647;
@@ -342,9 +350,9 @@ router.get("/roster", async (req, res) => {
   const columns = req.query.view === "picker" ? candidatePickerColumns : candidateProfileColumns;
   try {
     const result = await pool.query(`
-      SELECT ${columns}
-      FROM candidates_interviews.candidates_info_view
-      ORDER BY surname, name, id
+      SELECT ${columns}, numbers.candidate_number
+      ${candidateRosterView}
+      ORDER BY surname, name, profile.id
     `);
     return res.set("Cache-Control", "no-store").json({ candidates: result.rows });
   } catch (error) {
@@ -361,9 +369,9 @@ router.get("/roster/:id", async (req, res) => {
 
   try {
     const result = await pool.query(`
-      SELECT ${candidateProfileColumns}
-      FROM candidates_interviews.candidates_info_view
-      WHERE id = $1
+      SELECT ${candidateProfileColumns}, numbers.candidate_number
+      ${candidateRosterView}
+      WHERE profile.id = $1
     `, [id]);
     if (!result.rows[0]) {
       return res.status(404).json({ error: "Candidat introuvable." });
@@ -382,7 +390,8 @@ router.get("/candidates", async (req, res) => {
 
   try {
     const result = await pool.query<{
-      interview_id: number;
+      interview_id: number | null;
+      candidate_id: number;
       candidate_number: string;
       first_name: string | null;
       last_name: string | null;
@@ -390,43 +399,71 @@ router.get("/candidates", async (req, res) => {
       photo_keys: string[];
     }>(
       `
-        WITH latest_candidates AS (
-          SELECT DISTINCT ON (candidate_number)
-            id,
-            candidate_number,
-            first_name,
-            last_name,
-            picture_id
+        WITH latest_interviews AS (
+          SELECT DISTINCT ON (candidate_id)
+            id, candidate_id, candidate_number, picture_id
           FROM candidates_interviews.candidates_interviews
-          ORDER BY candidate_number, id DESC
+          ORDER BY candidate_id, id DESC
+        ), numbered_candidates AS (
+          SELECT
+            profile.id AS candidate_id,
+            interview.id AS interview_id,
+            interview.picture_id,
+            profile.name AS first_name,
+            profile.surname AS last_name,
+            COALESCE(profile.candidate_number, NULLIF(interview.candidate_number, profile.id::text))
+              AS candidate_number,
+            profile.candidate_number IS NOT NULL AS assigned
+          FROM candidates_interviews.candidates_info profile
+          LEFT JOIN latest_interviews interview ON interview.candidate_id = profile.id
+        ), candidates AS (
+          SELECT DISTINCT ON (candidate_number) *
+          FROM numbered_candidates
+          WHERE candidate_number IS NOT NULL
+          ORDER BY candidate_number, assigned DESC, interview_id DESC NULLS LAST
         )
         SELECT
-          candidate.id AS interview_id,
+          candidate.interview_id,
+          candidate.candidate_id,
           candidate.candidate_number,
           candidate.first_name,
           candidate.last_name,
           COALESCE(note.note, '') AS note,
           COALESCE(
-            pictures.photo_keys,
+            roster_pictures.photo_keys,
+            interview_pictures.photo_keys,
             CASE
               WHEN primary_picture.s3_key IS NULL THEN ARRAY[]::text[]
               ELSE ARRAY[primary_picture.s3_key]
             END
           ) AS photo_keys
-        FROM latest_candidates candidate
+        FROM candidates candidate
         LEFT JOIN candidates_interviews.candidate_notes note
           ON note.user_id = $1
           AND note.candidate_number = candidate.candidate_number
         LEFT JOIN candidates_interviews.candidate_pictures primary_picture
           ON primary_picture.id = candidate.picture_id
         LEFT JOIN LATERAL (
+          SELECT array_agg(picture.s3_key ORDER BY picture.display_order) AS photo_keys
+          FROM candidates_interviews.candidate_pictures picture
+          WHERE picture.candidate_id = candidate.candidate_id
+            AND picture.client_submission_id = (
+              SELECT latest.client_submission_id
+              FROM candidates_interviews.candidate_pictures latest
+              WHERE latest.candidate_id = candidate.candidate_id
+                AND latest.client_submission_id IS NOT NULL
+              ORDER BY latest.id DESC
+              LIMIT 1
+            )
+        ) roster_pictures ON TRUE
+        LEFT JOIN LATERAL (
           SELECT array_agg(picture.s3_key ORDER BY link.display_order) AS photo_keys
           FROM candidates_interviews.candidate_interview_pictures link
           JOIN candidates_interviews.candidate_pictures picture
             ON picture.id = link.picture_id
-          WHERE link.interview_id = candidate.id
-        ) pictures ON TRUE
-        ORDER BY candidate.id DESC
+          WHERE link.interview_id = candidate.interview_id
+        ) interview_pictures ON TRUE
+        ORDER BY candidate.last_name, candidate.first_name, candidate.candidate_number
       `,
       [req.user.id],
     );
@@ -471,8 +508,14 @@ router.put("/candidates/:candidateNumber/note", async (req, res) => {
     const candidate = await pool.query(
       `
         SELECT 1
-        FROM candidates_interviews.candidates_interviews
-        WHERE candidate_number = $1
+        FROM candidates_interviews.candidates_info candidate
+        WHERE candidate.candidate_number = $1
+          OR (
+            candidate.candidate_number IS NULL AND candidate.id::text <> $1 AND EXISTS (
+              SELECT 1 FROM candidates_interviews.candidates_interviews interview
+              WHERE interview.candidate_id = candidate.id AND interview.candidate_number = $1
+            )
+          )
         LIMIT 1
       `,
       [candidateNumber],
@@ -521,6 +564,11 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
   const clientSubmissionId = typeof req.body?.client_submission_id === "string"
     ? req.body.client_submission_id.trim()
     : "";
+  const candidateName = typeof req.body?.candidate_name === "string"
+    ? req.body.candidate_name.trim().replace(/\s+/g, " ")
+    : "";
+  // A legacy build used the internal ID as the number. Only explicit assignments set it.
+  const assignNumber = req.body?.assign_candidate_number === "true";
   const rawCandidateId: unknown = req.body?.candidate_id;
   const candidateId = typeof rawCandidateId === "string" && /^\d+$/.test(rawCandidateId)
     ? Number(rawCandidateId)
@@ -536,49 +584,84 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
   if (!UUID_PATTERN.test(clientSubmissionId)) {
     return res.status(400).json({ error: "L’identifiant de soumission est invalide." });
   }
-  if (!files?.length || files.length > 3) {
-    return res.status(400).json({ error: "Ajoutez entre une et trois photos." });
+  if (!files?.length || files.length > MAX_CANDIDATE_PHOTOS) {
+    return res.status(400).json({ error: "Ajoutez entre une et quatre photos." });
   }
 
   const client = await pool.connect();
 
   try {
     await client.query("BEGIN");
-    const interviewResult = await client.query<{ id: number }>(
-      `
-        SELECT id
-        FROM candidates_interviews.candidates_interviews
-        WHERE ($1::integer IS NOT NULL AND candidate_id = $1)
-          OR ($1::integer IS NULL AND candidate_number = $2)
-        ORDER BY id DESC
-        LIMIT 1
-        FOR UPDATE
-      `,
-      [candidateId, candidateNumber],
-    );
-    const interviewId = interviewResult.rows[0]?.id;
-
-    if (!interviewId) {
+    const rosterMatch = await client.query<{ id: number; candidate_number: string | null }>(`
+      SELECT profile.id, profile.candidate_number
+      FROM candidates_interviews.candidates_info profile
+      WHERE ($1::integer IS NOT NULL AND profile.id = $1)
+        OR ($1::integer IS NULL AND (
+          ($2 <> '' AND lower(regexp_replace(btrim(profile.name) || ' ' || btrim(profile.surname), '\\s+', ' ', 'g')) = lower($2))
+          OR ($2 = '' AND (
+            profile.candidate_number = $3 OR EXISTS (
+              SELECT 1 FROM candidates_interviews.candidates_interviews interview
+              WHERE interview.candidate_id = profile.id AND interview.candidate_number = $3
+            )
+          ))
+        ))
+      ORDER BY profile.id
+      LIMIT 2
+      FOR UPDATE OF profile
+    `, [candidateId, candidateName, candidateNumber]);
+    const candidate = rosterMatch.rows[0];
+    if (rosterMatch.rows.length !== 1) {
       await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Ce candidat n’a pas encore d’entrevue enregistrée." });
+      return res.status(422).json({ error: "Candidat introuvable ou ambigu. Sélectionnez le candidat dans la liste." });
     }
 
-    const safeCandidateNumber = candidateNumber.replace(/[^a-zA-Z0-9_-]+/g, "-");
-    const pictureIds: number[] = [];
+    if (assignNumber && candidate.candidate_number !== null && candidate.candidate_number !== candidateNumber) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Un autre numéro est déjà attribué à ce candidat." });
+    }
 
-    await client.query(
-      `
-        DELETE FROM candidates_interviews.candidate_interview_pictures
-        WHERE interview_id = $1
-      `,
-      [interviewId],
-    );
+    const previous = await client.query<{ id: number; candidate_id: number }>(`
+      SELECT id, candidate_id
+      FROM candidates_interviews.candidate_pictures
+      WHERE client_submission_id = $1
+      ORDER BY display_order
+    `, [clientSubmissionId]);
+    if (previous.rows.some((picture) => picture.candidate_id !== candidate.id)) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Ce lot de photos appartient déjà à un autre candidat." });
+    }
+
+    if (assignNumber && candidate.candidate_number === null) {
+      await client.query(`
+        UPDATE candidates_interviews.candidates_info
+        SET candidate_number = $1
+        WHERE id = $2
+      `, [candidateNumber, candidate.id]);
+      await client.query(`
+        UPDATE candidates_interviews.candidates_interviews
+        SET candidate_number = $1
+        WHERE candidate_id = $2 AND candidate_number IS NULL
+      `, [candidateNumber, candidate.id]);
+    }
+
+    if (previous.rows.length) {
+      await client.query("COMMIT");
+      const pictureIds = previous.rows.map((picture) => picture.id);
+      return res.status(200).json({
+        candidate_id: candidate.id,
+        candidate_number: assignNumber ? candidateNumber : candidate.candidate_number,
+        primary_picture_id: pictureIds[0],
+        picture_ids: pictureIds,
+      });
+    }
+
+    const pictureIds: number[] = [];
     for (const [index, file] of files.entries()) {
       const extension = file.mimetype.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
       const s3Key = [
         "candidate-pictures",
         String(req.user.id),
-        safeCandidateNumber,
+        `roster-${candidate.id}`,
         clientSubmissionId,
         `${index + 1}.${extension}`,
       ].join("/");
@@ -591,45 +674,35 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
 
       const pictureResult = await client.query<{ id: number }>(
         `
-          INSERT INTO candidates_interviews.candidate_pictures (user_id, s3_key)
-          VALUES ($1, $2)
-          ON CONFLICT (s3_key) DO UPDATE SET s3_key = EXCLUDED.s3_key
+          INSERT INTO candidates_interviews.candidate_pictures (
+            user_id, s3_key, candidate_id, client_submission_id, display_order
+          )
+          VALUES ($1, $2, $3, $4, $5)
           RETURNING id
         `,
-        [req.user.id, s3Key],
+        [req.user.id, s3Key, candidate.id, clientSubmissionId, index + 1],
       );
       pictureIds.push(pictureResult.rows[0].id);
 
-      await client.query(
-        `
-          INSERT INTO candidates_interviews.candidate_interview_pictures (
-            interview_id,
-            picture_id,
-            display_order
-          )
-          VALUES ($1, $2, $3)
-        `,
-        [interviewId, pictureResult.rows[0].id, index + 1],
-      );
     }
 
-    await client.query(
-      `
-        UPDATE candidates_interviews.candidates_interviews
-        SET picture_id = $1
-        WHERE id = $2
-      `,
-      [pictureIds[0], interviewId],
-    );
     await client.query("COMMIT");
 
     return res.status(201).json({
-      interview_id: interviewId,
+      candidate_id: candidate.id,
+      candidate_number: assignNumber ? candidateNumber : candidate.candidate_number,
       primary_picture_id: pictureIds[0],
       picture_ids: pictureIds,
     });
   } catch (error) {
     await client.query("ROLLBACK");
+    const conflict = error as { code?: string; constraint?: string };
+    if (conflict?.code === "23505" && conflict.constraint === "candidates_info_candidate_number_key") {
+      return res.status(409).json({ error: "Ce numéro est déjà attribué à un autre candidat." });
+    }
+    if (conflict?.code === "23505" && conflict.constraint === "candidate_pictures_submission_order_key") {
+      return res.status(409).json({ error: "Ce lot de photos appartient déjà à un autre candidat." });
+    }
     console.error("Error uploading candidate pictures:", error);
     return res.status(500).json({ error: "Impossible d’enregistrer les photos du candidat." });
   } finally {
@@ -642,10 +715,6 @@ router.post("/", async (req, res) => {
     return res.status(401).json({ error: "Utilisateur non authentifié." });
   }
 
-  const candidateNumber =
-    typeof req.body?.candidate_number === "string"
-      ? req.body.candidate_number.trim()
-      : "";
   const firstName =
     typeof req.body?.first_name === "string" ? req.body.first_name.trim() : "";
   const lastName =
@@ -669,13 +738,6 @@ router.post("/", async (req, res) => {
 
   if (candidateId != null && !isCandidateId(candidateId)) {
     candidateFieldErrors.candidate_id = "Identifiant du candidat invalide.";
-  }
-
-  if (!candidateNumber) {
-    candidateFieldErrors.candidate_number = "Le numéro du candidat est requis.";
-  } else if (candidateNumber.length > 20) {
-    candidateFieldErrors.candidate_number =
-      "Le numéro du candidat doit contenir au maximum 20 caractères.";
   }
 
   if (!firstName) {
@@ -748,12 +810,12 @@ router.post("/", async (req, res) => {
     }
 
     const rosterMatch = isCandidateId(candidateId)
-      ? await client.query<{ id: number }>(
-          "SELECT id FROM candidates_interviews.candidates_info WHERE id = $1 FOR KEY SHARE",
+      ? await client.query<{ id: number; candidate_number: string | null }>(
+          "SELECT id, candidate_number FROM candidates_interviews.candidates_info WHERE id = $1 FOR KEY SHARE",
           [candidateId],
         )
-      : await client.query<{ id: number }>(
-          `SELECT id FROM candidates_interviews.candidates_info
+      : await client.query<{ id: number; candidate_number: string | null }>(
+          `SELECT id, candidate_number FROM candidates_interviews.candidates_info
            WHERE lower(btrim(name)) = lower($1) AND lower(btrim(surname)) = lower($2)
            LIMIT 2
            FOR KEY SHARE`,
@@ -896,7 +958,7 @@ router.post("/", async (req, res) => {
       `,
       [
         rosterMatch.rows[0].id,
-        candidateNumber,
+        rosterMatch.rows[0].candidate_number,
         firstName,
         lastName,
         phoneNumber1,
