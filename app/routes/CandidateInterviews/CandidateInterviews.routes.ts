@@ -382,6 +382,18 @@ const candidateProfileColumns = `
 const candidatePickerColumns =
   "profile.id, name, surname, phone_number_1, phone_number_2";
 
+const legacyPhotoInterview = (candidateId: string) => `
+  SELECT interview.id, interview.picture_id
+  FROM candidates_interviews.candidates_interviews interview
+  WHERE interview.candidate_id = ${candidateId}
+    AND (interview.picture_id IS NOT NULL OR EXISTS (
+      SELECT 1 FROM candidates_interviews.candidate_interview_pictures link
+      WHERE link.interview_id = interview.id
+    ))
+  ORDER BY interview.id DESC
+  LIMIT 1
+`;
+
 const candidateRosterView = `
   FROM candidates_interviews.candidates_info_view profile
   JOIN (
@@ -394,17 +406,11 @@ const candidateRosterView = `
     ORDER BY picture.id DESC
     LIMIT 1
   ) face_photo ON TRUE
-  LEFT JOIN LATERAL (
-    SELECT id, picture_id
-    FROM candidates_interviews.candidates_interviews
-    WHERE candidate_id = profile.id
-    ORDER BY id DESC
-    LIMIT 1
-  ) latest_interview ON TRUE
+  LEFT JOIN LATERAL (${legacyPhotoInterview("profile.id")}) photo_interview ON TRUE
   LEFT JOIN candidates_interviews.candidate_interview_pictures legacy_link
-    ON legacy_link.interview_id = latest_interview.id AND legacy_link.display_order = 1
+    ON legacy_link.interview_id = photo_interview.id AND legacy_link.display_order = 1
   LEFT JOIN candidates_interviews.candidate_pictures legacy_photo
-    ON legacy_photo.id = COALESCE(legacy_link.picture_id, latest_interview.picture_id)
+    ON legacy_photo.id = COALESCE(legacy_link.picture_id, photo_interview.picture_id)
 `;
 
 const rosterFacePhoto =
@@ -438,11 +444,13 @@ const candidateGallery = `
       AND NOT picture.is_additional
     ORDER BY picture.id DESC
     LIMIT 1
+  ), legacy_interview AS (
+    ${legacyPhotoInterview("candidate.candidate_id")}
   ), legacy_links AS (
     SELECT picture.id, picture.s3_key, picture.client_submission_id, link.display_order
     FROM candidates_interviews.candidate_interview_pictures link
     JOIN candidates_interviews.candidate_pictures picture ON picture.id = link.picture_id
-    WHERE link.interview_id = candidate.interview_id
+    WHERE link.interview_id = (SELECT id FROM legacy_interview)
   )
   SELECT picture.id, picture.s3_key, picture.client_submission_id, 0 AS photo_group, picture.display_order AS position
   FROM candidates_interviews.candidate_pictures picture
@@ -454,7 +462,7 @@ const candidateGallery = `
   UNION ALL
   SELECT picture.id, picture.s3_key, picture.client_submission_id, 0, 1
   FROM candidates_interviews.candidate_pictures picture
-  WHERE picture.id = candidate.picture_id
+  WHERE picture.id = (SELECT picture_id FROM legacy_interview)
     AND NOT EXISTS (SELECT 1 FROM latest_batch)
     AND NOT EXISTS (SELECT 1 FROM legacy_links)
   UNION ALL
@@ -530,15 +538,7 @@ router.get("/roster/:id/photos", async (req, res) => {
     const { rows } = await pool.query<GalleryPhotoRow>(
       `
       SELECT photo.id, photo.s3_key, photo.client_submission_id
-      FROM (
-        SELECT profile.id AS candidate_id, interview.id AS interview_id, interview.picture_id
-        FROM candidates_interviews.candidates_info profile
-        LEFT JOIN LATERAL (
-          SELECT id, picture_id FROM candidates_interviews.candidates_interviews
-          WHERE candidate_id = profile.id ORDER BY id DESC LIMIT 1
-        ) interview ON TRUE
-        WHERE profile.id = $1
-      ) candidate
+      FROM (SELECT $1::integer AS candidate_id) candidate
       CROSS JOIN LATERAL (${candidateGallery}) photo
       ORDER BY photo.photo_group, photo.position, photo.id
     `,
@@ -899,14 +899,7 @@ router.post(
           SELECT 1 FROM candidates_interviews.candidate_pictures
           WHERE candidate_id = $1 AND NOT is_additional AND display_order = 1
           UNION ALL
-          SELECT 1 FROM (
-            SELECT id, picture_id FROM candidates_interviews.candidates_interviews
-            WHERE candidate_id = $1 ORDER BY id DESC LIMIT 1
-          ) interview
-          WHERE interview.picture_id IS NOT NULL OR EXISTS (
-            SELECT 1 FROM candidates_interviews.candidate_interview_pictures link
-            WHERE link.interview_id = interview.id
-          )
+          SELECT 1 FROM (${legacyPhotoInterview("$1")}) interview
         ) AS has_photos
       `,
           [candidate.id],
