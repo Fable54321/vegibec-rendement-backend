@@ -20,6 +20,7 @@
     "migrate:candidate-interview-general-comment": "ts-node app/scripts/addCandidateInterviewGeneralComment.ts",
     "migrate:candidate-notes-photos": "ts-node app/scripts/addCandidateNotesAndPictureLinks.ts",
     "migrate:candidate-photo-numbers": "ts-node app/scripts/addCandidatePhotoNumbers.ts",
+    "migrate:candidate-photo-additions": "ts-node app/scripts/addAdditionalCandidatePhotos.ts",
     "migrate:sobeys-rfq-market": "ts-node app/scripts/mergeSobeysQuebecBouchervilleRfq.ts",
     "repair:impaut-signatures": "tsx app/scripts/repairImpAutSignatures.ts",
     "backfill:foreign-income-signatures": "tsx app/scripts/backfillForeignIncomeSignatures.ts",
