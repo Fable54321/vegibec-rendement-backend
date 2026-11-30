@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response, Router } from "express";
 import multer from "multer";
 import { pool } from "../../db";
-import { uploadBufferToS3 } from "../../services/s3.services";
+import { getSignedUrlForKey, uploadBufferToS3 } from "../../services/s3.services";
 
 type AnswerType = "boolean" | "integer" | "rating" | "select" | "text";
 
@@ -330,26 +330,134 @@ router.get("/candidates", async (req, res) => {
 
   try {
     const result = await pool.query<{
+      interview_id: number;
       candidate_number: string;
       first_name: string | null;
       last_name: string | null;
+      note: string;
+      photo_keys: string[];
     }>(
       `
-        SELECT DISTINCT ON (candidate_number)
-          candidate_number,
-          first_name,
-          last_name
-        FROM candidates_interviews.candidates_interviews
-        WHERE user_id = $1
-        ORDER BY candidate_number, id DESC
+        WITH latest_candidates AS (
+          SELECT DISTINCT ON (candidate_number)
+            id,
+            candidate_number,
+            first_name,
+            last_name,
+            picture_id
+          FROM candidates_interviews.candidates_interviews
+          WHERE user_id = $1
+          ORDER BY candidate_number, id DESC
+        )
+        SELECT
+          candidate.id AS interview_id,
+          candidate.candidate_number,
+          candidate.first_name,
+          candidate.last_name,
+          COALESCE(note.note, '') AS note,
+          COALESCE(
+            pictures.photo_keys,
+            CASE
+              WHEN primary_picture.s3_key IS NULL THEN ARRAY[]::text[]
+              ELSE ARRAY[primary_picture.s3_key]
+            END
+          ) AS photo_keys
+        FROM latest_candidates candidate
+        LEFT JOIN candidates_interviews.candidate_notes note
+          ON note.user_id = $1
+          AND note.candidate_number = candidate.candidate_number
+        LEFT JOIN candidates_interviews.candidate_pictures primary_picture
+          ON primary_picture.id = candidate.picture_id
+          AND primary_picture.user_id = $1
+        LEFT JOIN LATERAL (
+          SELECT array_agg(picture.s3_key ORDER BY link.display_order) AS photo_keys
+          FROM candidates_interviews.candidate_interview_pictures link
+          JOIN candidates_interviews.candidate_pictures picture
+            ON picture.id = link.picture_id
+            AND picture.user_id = $1
+          WHERE link.interview_id = candidate.id
+        ) pictures ON TRUE
+        ORDER BY candidate.id DESC
       `,
       [req.user.id],
     );
 
-    return res.json({ candidates: result.rows });
+    const candidates = await Promise.all(result.rows.map(async ({ photo_keys, ...candidate }) => {
+      const photoUrls = await Promise.all(photo_keys.map((key) =>
+        getSignedUrlForKey(key, { expiresIn: 60 * 60 }),
+      ));
+
+      return {
+        ...candidate,
+        photo_urls: photoUrls,
+        first_photo_url: photoUrls[0] ?? null,
+      };
+    }));
+
+    return res.json({ candidates });
   } catch (error) {
     console.error("Error fetching candidate photo options:", error);
     return res.status(500).json({ error: "Impossible de charger les candidats." });
+  }
+});
+
+router.put("/candidates/:candidateNumber/note", async (req, res) => {
+  if (!req.user?.id) {
+    return res.status(401).json({ error: "Utilisateur non authentifiÃ©." });
+  }
+
+  const candidateNumber = typeof req.params.candidateNumber === "string"
+    ? req.params.candidateNumber.trim()
+    : "";
+  const note = typeof req.body?.note === "string" ? req.body.note.trim() : null;
+
+  if (!candidateNumber || candidateNumber.length > 20) {
+    return res.status(400).json({ error: "Le numÃ©ro du candidat est invalide." });
+  }
+  if (note === null || note.length > 10000) {
+    return res.status(400).json({ error: "La note doit contenir au maximum 10 000 caractÃ¨res." });
+  }
+
+  try {
+    const candidate = await pool.query(
+      `
+        SELECT 1
+        FROM candidates_interviews.candidates_interviews
+        WHERE user_id = $1 AND candidate_number = $2
+        LIMIT 1
+      `,
+      [req.user.id, candidateNumber],
+    );
+
+    if (!candidate.rowCount) {
+      return res.status(404).json({ error: "Candidat introuvable." });
+    }
+
+    const result = await pool.query<{ note: string; updated_at: Date }>(
+      `
+        INSERT INTO candidates_interviews.candidate_notes (
+          user_id,
+          candidate_number,
+          note
+        )
+        VALUES ($1, $2, $3)
+        ON CONFLICT (user_id, candidate_number)
+        DO UPDATE SET
+          note = EXCLUDED.note,
+          updated_at = now()
+        RETURNING note, updated_at
+      `,
+      [req.user.id, candidateNumber, note],
+    );
+
+    return res.json({
+      candidate_number: candidateNumber,
+      note: result.rows[0].note,
+      updated_at: result.rows[0].updated_at,
+    });
+  } catch (error) {
+    console.error("Error saving candidate note:", error);
+    return res.status(500).json({ error: "Impossible d'enregistrer la note du candidat." });
   }
 });
 
@@ -399,6 +507,13 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
     const pictureIds: number[] = [];
 
     await client.query("BEGIN");
+    await client.query(
+      `
+        DELETE FROM candidates_interviews.candidate_interview_pictures
+        WHERE interview_id = $1
+      `,
+      [interviewId],
+    );
     for (const [index, file] of files.entries()) {
       const extension = file.mimetype.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
       const s3Key = [
@@ -425,6 +540,18 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
         [req.user.id, s3Key],
       );
       pictureIds.push(pictureResult.rows[0].id);
+
+      await client.query(
+        `
+          INSERT INTO candidates_interviews.candidate_interview_pictures (
+            interview_id,
+            picture_id,
+            display_order
+          )
+          VALUES ($1, $2, $3)
+        `,
+        [interviewId, pictureResult.rows[0].id, index + 1],
+      );
     }
 
     await client.query(
