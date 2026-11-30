@@ -341,7 +341,35 @@ const candidateRosterView = `
   JOIN (
     SELECT id, candidate_number FROM candidates_interviews.candidates_info
   ) numbers ON numbers.id = profile.id
+  LEFT JOIN LATERAL (
+    SELECT picture.s3_key
+    FROM candidates_interviews.candidate_pictures picture
+    WHERE picture.candidate_id = profile.id AND picture.display_order = 1
+    ORDER BY picture.id DESC
+    LIMIT 1
+  ) face_photo ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT id, picture_id
+    FROM candidates_interviews.candidates_interviews
+    WHERE candidate_id = profile.id
+    ORDER BY id DESC
+    LIMIT 1
+  ) latest_interview ON TRUE
+  LEFT JOIN candidates_interviews.candidate_interview_pictures legacy_link
+    ON legacy_link.interview_id = latest_interview.id AND legacy_link.display_order = 1
+  LEFT JOIN candidates_interviews.candidate_pictures legacy_photo
+    ON legacy_photo.id = COALESCE(legacy_link.picture_id, latest_interview.picture_id)
 `;
+
+const rosterFacePhoto = "COALESCE(face_photo.s3_key, legacy_photo.s3_key) AS face_photo_key";
+type RosterRow = Record<string, unknown> & { face_photo_key: string | null };
+
+async function publicRosterCandidate({ face_photo_key, ...candidate }: RosterRow) {
+  return {
+    ...candidate,
+    first_photo_url: face_photo_key ? await getSignedUrlForKey(face_photo_key, { expiresIn: 60 * 60 }) : null,
+  };
+}
 
 const isCandidateId = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2147483647;
@@ -349,12 +377,13 @@ const isCandidateId = (value: unknown): value is number =>
 router.get("/roster", async (req, res) => {
   const columns = req.query.view === "picker" ? candidatePickerColumns : candidateProfileColumns;
   try {
-    const result = await pool.query(`
-      SELECT ${columns}, numbers.candidate_number
+    const result = await pool.query<RosterRow>(`
+      SELECT ${columns}, numbers.candidate_number, ${rosterFacePhoto}
       ${candidateRosterView}
       ORDER BY surname, name, profile.id
     `);
-    return res.set("Cache-Control", "no-store").json({ candidates: result.rows });
+    const candidates = await Promise.all(result.rows.map(publicRosterCandidate));
+    return res.set("Cache-Control", "no-store").json({ candidates });
   } catch (error) {
     console.error("Error loading candidate roster:", error);
     return res.status(500).json({ error: "Impossible de charger la liste des candidats." });
@@ -368,15 +397,16 @@ router.get("/roster/:id", async (req, res) => {
   }
 
   try {
-    const result = await pool.query(`
-      SELECT ${candidateProfileColumns}, numbers.candidate_number
+    const result = await pool.query<RosterRow>(`
+      SELECT ${candidateProfileColumns}, numbers.candidate_number, ${rosterFacePhoto}
       ${candidateRosterView}
       WHERE profile.id = $1
     `, [id]);
     if (!result.rows[0]) {
       return res.status(404).json({ error: "Candidat introuvable." });
     }
-    return res.set("Cache-Control", "no-store").json({ candidate: result.rows[0] });
+    const candidate = await publicRosterCandidate(result.rows[0]);
+    return res.set("Cache-Control", "no-store").json({ candidate });
   } catch (error) {
     console.error("Error loading candidate profile:", error);
     return res.status(500).json({ error: "Impossible de charger le candidat." });
@@ -632,6 +662,20 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
     }
 
     if (assignNumber && candidate.candidate_number === null) {
+      const legacyNumber = await client.query(`
+        SELECT 1
+        FROM candidates_interviews.candidates_interviews interview
+        WHERE interview.candidate_number = $1 AND interview.candidate_id <> $2
+          AND (interview.candidate_number <> interview.candidate_id::text OR EXISTS (
+            SELECT 1 FROM candidates_interviews.candidate_notes note
+            WHERE note.candidate_number = interview.candidate_number
+          ))
+        LIMIT 1
+      `, [candidateNumber, candidate.id]);
+      if (legacyNumber.rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "Ce numéro est déjà attribué à un autre candidat." });
+      }
       await client.query(`
         UPDATE candidates_interviews.candidates_info
         SET candidate_number = $1
@@ -683,7 +727,6 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
         [req.user.id, s3Key, candidate.id, clientSubmissionId, index + 1],
       );
       pictureIds.push(pictureResult.rows[0].id);
-
     }
 
     await client.query("COMMIT");
@@ -696,8 +739,8 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
     });
   } catch (error) {
     await client.query("ROLLBACK");
-    const conflict = error as { code?: string; constraint?: string };
-    if (conflict?.code === "23505" && conflict.constraint === "candidates_info_candidate_number_key") {
+    const conflict = error as { code?: string; table?: string; constraint?: string };
+    if (conflict?.code === "23505" && conflict.table === "candidates_info") {
       return res.status(409).json({ error: "Ce numéro est déjà attribué à un autre candidat." });
     }
     if (conflict?.code === "23505" && conflict.constraint === "candidate_pictures_submission_order_key") {
