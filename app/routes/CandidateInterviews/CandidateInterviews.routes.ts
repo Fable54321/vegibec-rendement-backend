@@ -52,8 +52,14 @@ type CreatedInterview = {
   last_name: string;
   phone_number_1: string;
   phone_number_2: string | null;
+  general_information_comment: string | null;
   client_submission_id: string;
 };
+
+const createdInterviewColumns = `
+  id, candidate_id, candidate_number, first_name, last_name, phone_number_1,
+  phone_number_2, general_information_comment, client_submission_id
+`;
 
 const router = Router();
 
@@ -774,6 +780,8 @@ router.post("/", async (req, res) => {
     typeof req.body?.client_submission_id === "string"
       ? req.body.client_submission_id.trim()
       : "";
+  const rawComment: unknown = req.body?.general_information_comment;
+  const generalInformationComment = typeof rawComment === "string" ? rawComment.trim() || null : null;
   const answers = req.body?.answers as unknown;
   const candidateId = req.body?.candidate_id as unknown;
 
@@ -808,6 +816,12 @@ router.post("/", async (req, res) => {
     candidateFieldErrors.phone_number_2 = "Le deuxième numéro de téléphone est invalide.";
   }
 
+  if (rawComment != null && typeof rawComment !== "string") {
+    candidateFieldErrors.general_information_comment = "Le commentaire doit être du texte.";
+  } else if (generalInformationComment && (generalInformationComment.length > 5000 || generalInformationComment.includes("\0"))) {
+    candidateFieldErrors.general_information_comment = "Le commentaire est invalide ou dépasse 5 000 caractères.";
+  }
+
   if (!UUID_PATTERN.test(clientSubmissionId)) {
     candidateFieldErrors.client_submission_id = "L'identifiant de soumission est invalide.";
   }
@@ -826,30 +840,37 @@ router.post("/", async (req, res) => {
   const submittedAnswers = answers as SubmittedAnswer[];
   const client = await pool.connect();
 
-  try {
-    await client.query("BEGIN");
-
-    const existingInterview = await client.query<CreatedInterview>(
+  async function findSavedInterview() {
+    const result = await client.query<CreatedInterview>(
       `
-        SELECT
-          id,
-          candidate_id,
-          candidate_number,
-          first_name,
-          last_name,
-          phone_number_1,
-          phone_number_2,
-          client_submission_id
+        SELECT ${createdInterviewColumns}
         FROM candidates_interviews.candidates_interviews
         WHERE client_submission_id = $1
-        LIMIT 1
+        FOR NO KEY UPDATE
       `,
       [clientSubmissionId],
     );
+    const interview = result.rows[0];
 
-    if (existingInterview.rows[0]) {
+    // Older servers accepted the submission without storing this field.
+    if (interview?.general_information_comment === null && generalInformationComment !== null) {
+      await client.query(
+        `UPDATE candidates_interviews.candidates_interviews
+         SET general_information_comment = $2 WHERE id = $1`,
+        [interview.id, generalInformationComment],
+      );
+      interview.general_information_comment = generalInformationComment;
+    }
+    return interview;
+  }
+
+  try {
+    await client.query("BEGIN");
+
+    const existingInterview = await findSavedInterview();
+    if (existingInterview) {
       await client.query("COMMIT");
-      return res.status(200).json({ interview: existingInterview.rows[0] });
+      return res.status(200).json({ interview: existingInterview });
     }
 
     const rosterMatch = isCandidateId(candidateId)
@@ -984,20 +1005,13 @@ router.post("/", async (req, res) => {
           last_name,
           phone_number_1,
           phone_number_2,
+          general_information_comment,
           client_submission_id
         )
-        VALUES ($1, NULL, $2, $3, $4, $5, NULLIF($6, ''), $7)
+        VALUES ($1, NULL, $2, $3, $4, $5, NULLIF($6, ''), $7, $8)
         ON CONFLICT (client_submission_id) WHERE client_submission_id IS NOT NULL
         DO NOTHING
-        RETURNING
-          id,
-          candidate_id,
-          candidate_number,
-          first_name,
-          last_name,
-          phone_number_1,
-          phone_number_2,
-          client_submission_id
+        RETURNING ${createdInterviewColumns}
       `,
       [
         rosterMatch.rows[0].id,
@@ -1006,6 +1020,7 @@ router.post("/", async (req, res) => {
         lastName,
         phoneNumber1,
         phoneNumber2,
+        generalInformationComment,
         clientSubmissionId,
       ],
     );
@@ -1013,25 +1028,9 @@ router.post("/", async (req, res) => {
     const interview = interviewResult.rows[0];
 
     if (!interview) {
-      const concurrentInterview = await client.query<CreatedInterview>(
-        `
-          SELECT
-            id,
-            candidate_id,
-            candidate_number,
-            first_name,
-            last_name,
-            phone_number_1,
-            phone_number_2,
-            client_submission_id
-          FROM candidates_interviews.candidates_interviews
-          WHERE client_submission_id = $1
-          LIMIT 1
-        `,
-        [clientSubmissionId],
-      );
+      const concurrentInterview = await findSavedInterview();
       await client.query("COMMIT");
-      return res.status(200).json({ interview: concurrentInterview.rows[0] });
+      return res.status(200).json({ interview: concurrentInterview });
     }
 
     const interviewId = interview.id;
