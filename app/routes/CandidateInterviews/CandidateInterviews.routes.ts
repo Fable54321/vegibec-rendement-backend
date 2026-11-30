@@ -521,8 +521,15 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
   const clientSubmissionId = typeof req.body?.client_submission_id === "string"
     ? req.body.client_submission_id.trim()
     : "";
+  const rawCandidateId: unknown = req.body?.candidate_id;
+  const candidateId = typeof rawCandidateId === "string" && /^\d+$/.test(rawCandidateId)
+    ? Number(rawCandidateId)
+    : null;
   const files = req.files as Express.Multer.File[] | undefined;
 
+  if (rawCandidateId !== undefined && !isCandidateId(candidateId)) {
+    return res.status(400).json({ error: "Identifiant du candidat invalide." });
+  }
   if (!candidateNumber || candidateNumber.length > 20) {
     return res.status(400).json({ error: "Le numéro du candidat est invalide." });
   }
@@ -541,12 +548,13 @@ router.post("/photos", receiveCandidatePhotos, async (req, res) => {
       `
         SELECT id
         FROM candidates_interviews.candidates_interviews
-        WHERE candidate_number = $1
+        WHERE ($1::integer IS NOT NULL AND candidate_id = $1)
+          OR ($1::integer IS NULL AND candidate_number = $2)
         ORDER BY id DESC
         LIMIT 1
         FOR UPDATE
       `,
-      [candidateNumber],
+      [candidateId, candidateNumber],
     );
     const interviewId = interviewResult.rows[0]?.id;
 
