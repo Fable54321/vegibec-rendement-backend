@@ -225,6 +225,14 @@ export function validatePracticalTaskAnswer(value: unknown): string | null {
     : "La note doit être comprise entre 1 et 5.";
 }
 
+export function normalizePracticalTaskDescription(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const description = value.trim();
+  return description.length > 0 && description.length <= 300
+    ? description
+    : null;
+}
+
 type ParsedSubmittedAnswers =
   | {
       ok: true;
@@ -372,6 +380,104 @@ router.get("/questions", async (_req, res) => {
 });
 
 router.use(requireAppRole("main", ["admin"]));
+
+router.post("/practical-tasks", async (req, res) => {
+  if (!req.user?.id) {
+    return res.status(401).json({ error: "Non authentifié." });
+  }
+
+  const id = typeof req.body?.id === "string" && UUID_PATTERN.test(req.body.id)
+    ? req.body.id
+    : null;
+  const description = normalizePracticalTaskDescription(req.body?.description);
+  if (!id || !description) {
+    return res.status(400).json({
+      error: "L’exercice pratique doit avoir un identifiant valide et une description de 300 caractères ou moins.",
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('candidates_interviews.practical_tasks'))",
+    );
+
+    const existing = await client.query<PracticalTaskRow & { is_active: boolean }>(
+      `
+        SELECT
+          pt.id,
+          pt.section_id,
+          s.code AS section_code,
+          pt.description,
+          pt.display_order,
+          pt.is_active
+        FROM candidates_interviews.practical_tasks pt
+        JOIN candidates_interviews.sections s ON s.id = pt.section_id
+        WHERE pt.id = $1
+      `,
+      [id],
+    );
+    if (existing.rows[0]) {
+      const task = existing.rows[0];
+      if (!task.is_active || task.description !== description) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Cet identifiant d’exercice pratique est déjà utilisé.",
+        });
+      }
+      await client.query("COMMIT");
+      const { is_active: _isActive, ...practicalTask } = task;
+      return res.status(200).json({ practical_task: practicalTask });
+    }
+
+    const inserted = await client.query<Omit<PracticalTaskRow, "section_code">>(
+      `
+        INSERT INTO candidates_interviews.practical_tasks (
+          id,
+          description,
+          section_id,
+          display_order,
+          created_by
+        )
+        SELECT
+          $1,
+          $2,
+          section.id,
+          COALESCE((
+            SELECT MAX(task.display_order)
+            FROM candidates_interviews.practical_tasks task
+            WHERE task.section_id = section.id
+          ), 0) + 1,
+          $3
+        FROM candidates_interviews.sections section
+        WHERE section.code = 'practical_exercises'
+          AND section.is_active = TRUE
+        RETURNING id, section_id, description, display_order
+      `,
+      [id, description, req.user.id],
+    );
+    if (!inserted.rows[0]) {
+      throw new Error("The practical-exercises section is unavailable.");
+    }
+
+    await client.query("COMMIT");
+    return res.status(201).json({
+      practical_task: {
+        ...inserted.rows[0],
+        section_code: "practical_exercises",
+      },
+    });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Error creating a practical task:", error);
+    return res.status(500).json({
+      error: "Impossible d’enregistrer l’exercice pratique.",
+    });
+  } finally {
+    client.release();
+  }
+});
 
 const candidateProfileColumns = `
   profile.id, profile.name, profile.surname, comments, birth_date::text AS birth_date, age,

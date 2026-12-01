@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  normalizePracticalTaskDescription,
   normalizeLegacyPracticalAnswers,
   parseSubmittedAnswers,
   validatePracticalTaskAnswer,
@@ -83,4 +84,11 @@ test("validates practical-task ratings on the 1 to 5 scale", () => {
   assert.match(validatePracticalTaskAnswer(0) ?? "", /1 et 5/);
   assert.match(validatePracticalTaskAnswer(6) ?? "", /1 et 5/);
   assert.match(validatePracticalTaskAnswer("5") ?? "", /1 et 5/);
+});
+
+test("normalizes practical-task descriptions", () => {
+  assert.equal(normalizePracticalTaskDescription("  Trier des légumes  "), "Trier des légumes");
+  assert.equal(normalizePracticalTaskDescription("   "), null);
+  assert.equal(normalizePracticalTaskDescription("x".repeat(301)), null);
+  assert.equal(normalizePracticalTaskDescription(42), null);
 });
