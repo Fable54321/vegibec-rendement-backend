@@ -50,7 +50,6 @@ type SubmittedAnswer = {
 type CreatedInterview = {
   id: number;
   candidate_id: number;
-  candidate_number: string | null;
   first_name: string;
   last_name: string;
   phone_number_1: string;
@@ -60,7 +59,7 @@ type CreatedInterview = {
 };
 
 const createdInterviewColumns = `
-  id, candidate_id, candidate_number, first_name, last_name, phone_number_1,
+  id, candidate_id, first_name, last_name, phone_number_1,
   phone_number_2, general_information_comment, client_submission_id
 `;
 
@@ -684,7 +683,7 @@ router.get("/candidates", async (req, res) => {
       `
         WITH latest_interviews AS (
           SELECT DISTINCT ON (candidate_id)
-            id, candidate_id, candidate_number, picture_id
+            id, candidate_id, picture_id
           FROM candidates_interviews.candidates_interviews
           ORDER BY candidate_id, id DESC
         ), numbered_candidates AS (
@@ -694,16 +693,14 @@ router.get("/candidates", async (req, res) => {
             interview.picture_id,
             profile.name AS first_name,
             profile.surname AS last_name,
-            COALESCE(profile.candidate_number, NULLIF(interview.candidate_number, profile.id::text))
-              AS candidate_number,
-            profile.candidate_number IS NOT NULL AS assigned
+            profile.candidate_number
           FROM candidates_interviews.candidates_info profile
           LEFT JOIN latest_interviews interview ON interview.candidate_id = profile.id
         ), candidates AS (
           SELECT DISTINCT ON (candidate_number) *
           FROM numbered_candidates
           WHERE candidate_number IS NOT NULL
-          ORDER BY candidate_number, assigned DESC, interview_id DESC NULLS LAST
+          ORDER BY candidate_number, interview_id DESC NULLS LAST
         )
         SELECT
           candidate.interview_id,
@@ -779,12 +776,6 @@ router.put("/candidates/:candidateNumber/note", async (req, res) => {
         SELECT 1
         FROM candidates_interviews.candidates_info candidate
         WHERE candidate.candidate_number = $1
-          OR (
-            candidate.candidate_number IS NULL AND candidate.id::text <> $1 AND EXISTS (
-              SELECT 1 FROM candidates_interviews.candidates_interviews interview
-              WHERE interview.candidate_id = candidate.id AND interview.candidate_number = $1
-            )
-          )
         LIMIT 1
       `,
       [candidateNumber],
@@ -889,12 +880,7 @@ router.post(
       WHERE ($1::integer IS NOT NULL AND profile.id = $1)
         OR ($1::integer IS NULL AND (
           ($2 <> '' AND lower(regexp_replace(btrim(profile.name) || ' ' || btrim(profile.surname), '\\s+', ' ', 'g')) = lower($2))
-          OR ($2 = '' AND (
-            profile.candidate_number = $3 OR EXISTS (
-              SELECT 1 FROM candidates_interviews.candidates_interviews interview
-              WHERE interview.candidate_id = profile.id AND interview.candidate_number = $3
-            )
-          ))
+          OR ($2 = '' AND profile.candidate_number = $3)
         ))
       ORDER BY profile.id
       LIMIT 2
@@ -948,12 +934,8 @@ router.post(
         const legacyNumber = await client.query(
           `
         SELECT 1
-        FROM candidates_interviews.candidates_interviews interview
-        WHERE interview.candidate_number = $1 AND interview.candidate_id <> $2
-          AND (interview.candidate_number <> interview.candidate_id::text OR EXISTS (
-            SELECT 1 FROM candidates_interviews.candidate_notes note
-            WHERE note.candidate_number = interview.candidate_number
-          ))
+        FROM candidates_interviews.candidates_info candidate
+        WHERE candidate.candidate_number = $1 AND candidate.id <> $2
         LIMIT 1
       `,
           [candidateNumber, candidate.id],
@@ -971,14 +953,6 @@ router.post(
         UPDATE candidates_interviews.candidates_info
         SET candidate_number = $1
         WHERE id = $2
-      `,
-          [candidateNumber, candidate.id],
-        );
-        await client.query(
-          `
-        UPDATE candidates_interviews.candidates_interviews
-        SET candidate_number = $1
-        WHERE candidate_id = $2 AND candidate_number IS NULL
       `,
           [candidateNumber, candidate.id],
         );
@@ -1092,6 +1066,138 @@ router.post(
     }
   },
 );
+
+type CompletedInterviewRow = {
+  id: number;
+  candidate_id: number;
+  candidate_number: string | null;
+  first_name: string;
+  last_name: string;
+  general_information_comment: string | null;
+  completed_at: string | null;
+  face_photo_key: string | null;
+};
+
+const completedInterviewSelect = `
+  SELECT
+    interview.id,
+    candidate.id AS candidate_id,
+    candidate.candidate_number,
+    candidate.name AS first_name,
+    candidate.surname AS last_name,
+    interview.general_information_comment,
+    (
+      SELECT max(answer.updated_at)::text
+      FROM candidates_interviews.answers answer
+      WHERE answer.interview_id = interview.id
+    ) AS completed_at,
+    COALESCE((
+      SELECT picture.s3_key
+      FROM candidates_interviews.candidate_pictures picture
+      WHERE picture.candidate_id = candidate.id
+        AND picture.display_order = 1
+        AND NOT picture.is_additional
+      ORDER BY picture.id DESC
+      LIMIT 1
+    ), legacy_picture.s3_key) AS face_photo_key
+  FROM candidates_interviews.candidates_interviews interview
+  JOIN candidates_interviews.candidates_info candidate
+    ON candidate.id = interview.candidate_id
+  LEFT JOIN candidates_interviews.candidate_pictures legacy_picture
+    ON legacy_picture.id = interview.picture_id
+`;
+
+async function publicCompletedInterview({
+  face_photo_key,
+  ...interview
+}: CompletedInterviewRow) {
+  return {
+    ...interview,
+    first_photo_url: face_photo_key
+      ? await getSignedUrlForKey(face_photo_key, { expiresIn: 60 * 60 })
+      : null,
+  };
+}
+
+router.get("/", async (_req, res) => {
+  try {
+    const result = await pool.query<CompletedInterviewRow>(`
+      ${completedInterviewSelect}
+      ORDER BY completed_at DESC NULLS LAST, interview.id DESC
+    `);
+    const interviews = await Promise.all(
+      result.rows.map(publicCompletedInterview),
+    );
+    return res.set("Cache-Control", "no-store").json({ interviews });
+  } catch (error) {
+    console.error("Error loading completed candidate interviews:", error);
+    return res
+      .status(500)
+      .json({ error: "Impossible de charger les entrevues terminÃ©es." });
+  }
+});
+
+router.get("/:id", async (req, res) => {
+  const interviewId = Number(req.params.id);
+  if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(interviewId) || interviewId < 1) {
+    return res.status(400).json({ error: "Identifiant dâ€™entrevue invalide." });
+  }
+
+  try {
+    const [interviewResult, answersResult] = await Promise.all([
+      pool.query<CompletedInterviewRow>(`
+        ${completedInterviewSelect}
+        WHERE interview.id = $1
+      `, [interviewId]),
+      pool.query<{
+        id: number;
+        question_id: number | null;
+        practical_task_id: string | null;
+        question_text: string;
+        section_name: string;
+        value: unknown;
+      }>(`
+        SELECT
+          answer.id,
+          answer.question_id,
+          answer.practical_task_id,
+          COALESCE(question.question_text, task.description) AS question_text,
+          COALESCE(question_section.name, task_section.name) AS section_name,
+          answer.answer_value AS value
+        FROM candidates_interviews.answers answer
+        LEFT JOIN candidates_interviews.questions question
+          ON question.id = answer.question_id
+        LEFT JOIN candidates_interviews.sections question_section
+          ON question_section.id = question.section_id
+        LEFT JOIN candidates_interviews.practical_tasks task
+          ON task.id = answer.practical_task_id
+        LEFT JOIN candidates_interviews.sections task_section
+          ON task_section.id = task.section_id
+        WHERE answer.interview_id = $1
+        ORDER BY
+          COALESCE(question_section.display_order, task_section.display_order),
+          COALESCE(question.display_order, task.display_order),
+          answer.id
+      `, [interviewId]),
+    ]);
+
+    const interview = interviewResult.rows[0];
+    if (!interview) {
+      return res.status(404).json({ error: "Entrevue introuvable." });
+    }
+    return res.set("Cache-Control", "no-store").json({
+      interview: {
+        ...await publicCompletedInterview(interview),
+        answers: answersResult.rows,
+      },
+    });
+  } catch (error) {
+    console.error("Error loading a completed candidate interview:", error);
+    return res
+      .status(500)
+      .json({ error: "Impossible de charger cette entrevue." });
+  }
+});
 
 router.post("/", async (req, res) => {
   if (!req.user?.id) {
@@ -1222,12 +1328,12 @@ router.post("/", async (req, res) => {
     }
 
     const rosterMatch = isCandidateId(candidateId)
-      ? await client.query<{ id: number; candidate_number: string | null }>(
-          "SELECT id, candidate_number FROM candidates_interviews.candidates_info WHERE id = $1 FOR KEY SHARE",
+      ? await client.query<{ id: number }>(
+          "SELECT id FROM candidates_interviews.candidates_info WHERE id = $1 FOR KEY SHARE",
           [candidateId],
         )
-      : await client.query<{ id: number; candidate_number: string | null }>(
-          `SELECT id, candidate_number FROM candidates_interviews.candidates_info
+      : await client.query<{ id: number }>(
+          `SELECT id FROM candidates_interviews.candidates_info
            WHERE lower(btrim(name)) = lower($1) AND lower(btrim(surname)) = lower($2)
            LIMIT 2
            FOR KEY SHARE`,
@@ -1358,7 +1464,6 @@ router.post("/", async (req, res) => {
         INSERT INTO candidates_interviews.candidates_interviews (
           candidate_id,
           picture_id,
-          candidate_number,
           first_name,
           last_name,
           phone_number_1,
@@ -1366,14 +1471,13 @@ router.post("/", async (req, res) => {
           general_information_comment,
           client_submission_id
         )
-        VALUES ($1, NULL, $2, $3, $4, $5, NULLIF($6, ''), $7, $8)
+        VALUES ($1, NULL, $2, $3, $4, NULLIF($5, ''), $6, $7)
         ON CONFLICT (client_submission_id) WHERE client_submission_id IS NOT NULL
         DO NOTHING
         RETURNING ${createdInterviewColumns}
       `,
       [
         rosterMatch.rows[0].id,
-        rosterMatch.rows[0].candidate_number,
         firstName,
         lastName,
         phoneNumber1,

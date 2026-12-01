@@ -13,9 +13,6 @@ async function migrate() {
         ON candidates_interviews.candidates_info (candidate_number)
         WHERE candidate_number IS NOT NULL;
 
-      ALTER TABLE candidates_interviews.candidates_interviews
-        ALTER COLUMN candidate_number DROP NOT NULL;
-
       ALTER TABLE candidates_interviews.candidate_pictures
         ADD COLUMN IF NOT EXISTS candidate_id integer
           REFERENCES candidates_interviews.candidates_info(id),
