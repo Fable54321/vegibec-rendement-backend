@@ -502,7 +502,7 @@ const legacyPhotoInterview = (candidateId: string) => `
 const candidateRosterView = `
   FROM candidates_interviews.candidates_info_view profile
   JOIN (
-    SELECT id, candidate_number FROM candidates_interviews.candidates_info
+    SELECT id, candidate_number, is_blacklisted FROM candidates_interviews.candidates_info
   ) numbers ON numbers.id = profile.id
   LEFT JOIN LATERAL (
     SELECT picture.s3_key
@@ -591,6 +591,7 @@ router.get("/roster", async (req, res) => {
     const result = await pool.query<RosterRow>(`
       SELECT ${columns}, numbers.candidate_number, ${rosterFacePhoto}
       ${candidateRosterView}
+      WHERE NOT numbers.is_blacklisted
       ORDER BY surname, name, profile.id
     `);
     const candidates = await Promise.all(
@@ -1073,6 +1074,9 @@ type CompletedInterviewRow = {
   candidate_number: string | null;
   first_name: string;
   last_name: string;
+  is_blacklisted: boolean;
+  is_taken: boolean | null;
+  not_taken_comment: string | null;
   general_information_comment: string | null;
   completed_at: string | null;
   face_photo_key: string | null;
@@ -1085,6 +1089,9 @@ const completedInterviewSelect = `
     candidate.candidate_number,
     candidate.name AS first_name,
     candidate.surname AS last_name,
+    candidate.is_blacklisted,
+    candidate.is_taken,
+    candidate.not_taken_comment,
     interview.general_information_comment,
     (
       SELECT max(answer.updated_at)::text
@@ -1133,14 +1140,63 @@ router.get("/", async (_req, res) => {
     console.error("Error loading completed candidate interviews:", error);
     return res
       .status(500)
-      .json({ error: "Impossible de charger les entrevues terminÃ©es." });
+      .json({ error: "Impossible de charger les entrevues termin\u00e9es." });
+  }
+});
+
+router.put("/roster/:id/decision", async (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!/^\d+$/.test(req.params.id) || !isCandidateId(candidateId)) {
+    return res.status(400).json({ error: "Identifiant du candidat invalide." });
+  }
+
+  const decision = req.body?.decision;
+  if (!(["taken", "not_taken", "blacklisted"] as unknown[]).includes(decision)) {
+    return res.status(400).json({ error: "D\u00e9cision invalide." });
+  }
+  const rawComment = req.body?.not_taken_comment;
+  if (rawComment != null && typeof rawComment !== "string") {
+    return res.status(400).json({ error: "Le commentaire doit \u00eatre du texte." });
+  }
+  const comment = typeof rawComment === "string" ? rawComment.trim() : "";
+  if (comment.length > 5000 || comment.includes("\0")) {
+    return res.status(400).json({ error: "Le commentaire est invalide ou d\u00e9passe 5 000 caract\u00e8res." });
+  }
+
+  const isBlacklisted = decision === "blacklisted";
+  const isTaken = decision === "taken";
+  const notTakenComment = decision === "not_taken" ? comment : null;
+
+  try {
+    const result = await pool.query<{
+      id: number;
+      is_blacklisted: boolean;
+      is_taken: boolean;
+      not_taken_comment: string | null;
+    }>(`
+      UPDATE candidates_interviews.candidates_info
+      SET is_blacklisted = $2,
+          is_taken = $3,
+          not_taken_comment = $4
+      WHERE id = $1
+      RETURNING id, is_blacklisted, is_taken, not_taken_comment
+    `, [candidateId, isBlacklisted, isTaken, notTakenComment]);
+    if (!result.rows[0]) {
+      return res.status(404).json({ error: "Candidat introuvable." });
+    }
+    return res.json({ candidate: result.rows[0] });
+  } catch (error) {
+    console.error("Error saving a candidate interview decision:", error);
+    return res
+      .status(500)
+      .json({ error: "Impossible d\u2019enregistrer la d\u00e9cision." });
   }
 });
 
 router.get("/:id", async (req, res) => {
   const interviewId = Number(req.params.id);
   if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(interviewId) || interviewId < 1) {
-    return res.status(400).json({ error: "Identifiant dâ€™entrevue invalide." });
+    return res.status(400).json({ error: "Identifiant d\u2019entrevue invalide." });
   }
 
   try {
@@ -1329,12 +1385,13 @@ router.post("/", async (req, res) => {
 
     const rosterMatch = isCandidateId(candidateId)
       ? await client.query<{ id: number }>(
-          "SELECT id FROM candidates_interviews.candidates_info WHERE id = $1 FOR KEY SHARE",
+          "SELECT id FROM candidates_interviews.candidates_info WHERE id = $1 AND NOT is_blacklisted FOR KEY SHARE",
           [candidateId],
         )
       : await client.query<{ id: number }>(
           `SELECT id FROM candidates_interviews.candidates_info
            WHERE lower(btrim(name)) = lower($1) AND lower(btrim(surname)) = lower($2)
+             AND NOT is_blacklisted
            LIMIT 2
            FOR KEY SHARE`,
           [firstName, lastName],
