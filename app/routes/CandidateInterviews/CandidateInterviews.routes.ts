@@ -3,6 +3,7 @@ import multer from "multer";
 import { pool } from "../../db";
 import { requireAppRole } from "../../middleware/auth";
 import {
+  deleteObjectFromS3,
   getSignedUrlForKey,
   uploadBufferToS3,
 } from "../../services/s3.services";
@@ -814,6 +815,45 @@ router.put("/candidates/:candidateNumber/note", async (req, res) => {
     return res
       .status(500)
       .json({ error: "Impossible d'enregistrer la note du candidat." });
+  }
+});
+
+router.delete("/photos/all", async (req, res) => {
+  if (String(req.body?.pin ?? "") !== "13415") {
+    return res.status(403).json({ error: "NIP invalide." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const pictures = await client.query<{ s3_key: string }>(`
+      SELECT s3_key
+      FROM candidates_interviews.candidate_pictures
+      WHERE s3_key IS NOT NULL AND s3_key <> ''
+      FOR UPDATE
+    `);
+
+    await Promise.all(pictures.rows.map(({ s3_key }) => deleteObjectFromS3(s3_key)));
+    await client.query(`
+      UPDATE candidates_interviews.candidates_interviews
+      SET picture_id = NULL
+      WHERE picture_id IS NOT NULL
+    `);
+    await client.query(`
+      TRUNCATE TABLE
+        candidates_interviews.candidate_interview_pictures,
+        candidates_interviews.candidate_pictures
+      RESTART IDENTITY
+    `);
+    await client.query("COMMIT");
+
+    return res.json({ deleted: pictures.rowCount ?? 0 });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Error deleting all candidate photos:", error);
+    return res.status(500).json({ error: "Impossible de supprimer toutes les photos." });
+  } finally {
+    client.release();
   }
 });
 
