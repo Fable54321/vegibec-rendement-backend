@@ -367,7 +367,7 @@ router.get("/questions", async (_req, res) => {
         ),
       ]);
 
-    return res.json({
+    return res.set("Cache-Control", "no-store, max-age=0").json({
       sections: sectionsResult.rows,
       questions: questionsResult.rows,
       practical_tasks: practicalTasksResult.rows,
