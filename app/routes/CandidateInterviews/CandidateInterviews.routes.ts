@@ -996,6 +996,7 @@ router.post(
         : "";
     // A legacy build used the internal ID as the number. Only explicit assignments set it.
     const assignNumber = req.body?.assign_candidate_number === "true";
+    const makePrimary = req.body?.make_primary === "true";
     const append = req.path === "/photos/append";
     const rawCandidateId: unknown = req.body?.candidate_id;
     const candidateId =
@@ -1131,7 +1132,7 @@ router.post(
       }
 
       let additional = false;
-      if (append) {
+      if (append && !makePrimary) {
         const { rows } = await client.query<{ has_photos: boolean }>(
           `
         SELECT EXISTS (
@@ -1144,6 +1145,17 @@ router.post(
           [candidate.id],
         );
         additional = rows[0].has_photos;
+      }
+
+      if (makePrimary) {
+        await client.query(
+          `
+          UPDATE candidates_interviews.candidate_pictures
+          SET is_additional = true
+          WHERE candidate_id = $1
+        `,
+          [candidate.id],
+        );
       }
 
       const pictureIds: number[] = [];
