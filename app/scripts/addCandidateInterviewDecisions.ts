@@ -9,7 +9,13 @@ async function migrate() {
       ALTER TABLE candidates_interviews.candidates_info
         ADD COLUMN IF NOT EXISTS is_blacklisted boolean NOT NULL DEFAULT false,
         ADD COLUMN IF NOT EXISTS is_taken boolean,
-        ADD COLUMN IF NOT EXISTS not_taken_comment text;
+        ADD COLUMN IF NOT EXISTS not_taken_comment text,
+        ADD COLUMN IF NOT EXISTS decision_updated_at timestamptz;
+
+      UPDATE candidates_interviews.candidates_info
+      SET decision_updated_at = now()
+      WHERE decision_updated_at IS NULL
+        AND (is_blacklisted OR is_taken IS NOT NULL);
 
       DO $$
       BEGIN

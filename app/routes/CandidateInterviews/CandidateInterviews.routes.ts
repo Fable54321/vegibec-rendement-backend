@@ -1118,6 +1118,7 @@ type CompletedInterviewRow = {
   is_blacklisted: boolean;
   is_taken: boolean | null;
   not_taken_comment: string | null;
+  decision_updated_at: string | null;
   general_information_comment: string | null;
   completed_at: string | null;
   face_photo_key: string | null;
@@ -1134,6 +1135,7 @@ const completedInterviewSelect = `
     candidate.is_blacklisted,
     candidate.is_taken,
     candidate.not_taken_comment,
+    candidate.decision_updated_at::text AS decision_updated_at,
     interview.general_information_comment,
     (
       SELECT max(answer.updated_at)::text
@@ -1216,6 +1218,7 @@ export const completedInterviewGroupsSelect = (where = "") => `
     candidate.is_blacklisted,
     candidate.is_taken,
     candidate.not_taken_comment,
+    candidate.decision_updated_at::text AS decision_updated_at,
     representative.general_information_comment,
     (
       SELECT max(answer.updated_at)::text
@@ -1292,25 +1295,42 @@ router.put("/roster/:id/decision", async (req, res) => {
   const isBlacklisted = decision === "blacklisted";
   const isTaken = decision === "taken";
   const notTakenComment = decision === "not_taken" ? comment : null;
+  const rawUpdatedAt = req.body?.updated_at;
+  const parsedUpdatedAt = rawUpdatedAt == null
+    ? new Date()
+    : typeof rawUpdatedAt === "string" ? new Date(rawUpdatedAt) : null;
+  if (!parsedUpdatedAt || Number.isNaN(parsedUpdatedAt.getTime())) {
+    return res.status(400).json({ error: "La date de la d\u00e9cision est invalide." });
+  }
+  const decisionUpdatedAt = parsedUpdatedAt.toISOString();
 
   try {
-    const result = await pool.query<{
+    type DecisionRow = {
       id: number;
       is_blacklisted: boolean;
-      is_taken: boolean;
+      is_taken: boolean | null;
       not_taken_comment: string | null;
-    }>(`
+      decision_updated_at: string;
+    };
+    const result = await pool.query<DecisionRow>(`
       UPDATE candidates_interviews.candidates_info
       SET is_blacklisted = $2,
           is_taken = $3,
-          not_taken_comment = $4
+          not_taken_comment = $4,
+          decision_updated_at = $5::timestamptz
       WHERE id = $1
-      RETURNING id, is_blacklisted, is_taken, not_taken_comment
-    `, [candidateId, isBlacklisted, isTaken, notTakenComment]);
-    if (!result.rows[0]) {
+        AND (decision_updated_at IS NULL OR decision_updated_at <= $5::timestamptz)
+      RETURNING id, is_blacklisted, is_taken, not_taken_comment, decision_updated_at::text
+    `, [candidateId, isBlacklisted, isTaken, notTakenComment, decisionUpdatedAt]);
+    const current = result.rows[0] ?? (await pool.query<DecisionRow>(`
+      SELECT id, is_blacklisted, is_taken, not_taken_comment, decision_updated_at::text
+      FROM candidates_interviews.candidates_info
+      WHERE id = $1
+    `, [candidateId])).rows[0];
+    if (!current) {
       return res.status(404).json({ error: "Candidat introuvable." });
     }
-    return res.json({ candidate: result.rows[0] });
+    return res.json({ candidate: current, applied: Boolean(result.rows[0]) });
   } catch (error) {
     console.error("Error saving a candidate interview decision:", error);
     return res
