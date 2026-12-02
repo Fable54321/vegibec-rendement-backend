@@ -522,6 +522,27 @@ const candidateRosterView = `
 
 const rosterFacePhoto =
   "COALESCE(face_photo.s3_key, legacy_photo.s3_key) AS face_photo_key";
+const rosterCompletedSections = `
+  ARRAY(
+    SELECT completed.section_code
+    FROM (
+      SELECT interview.section_code
+      FROM candidates_interviews.candidates_interviews interview
+      WHERE interview.candidate_id = profile.id
+        AND interview.section_code IS NOT NULL
+      UNION
+      SELECT section.code
+      FROM candidates_interviews.candidates_interviews interview
+      JOIN candidates_interviews.answers answer ON answer.interview_id = interview.id
+      LEFT JOIN candidates_interviews.questions question ON question.id = answer.question_id
+      LEFT JOIN candidates_interviews.practical_tasks task ON task.id = answer.practical_task_id
+      JOIN candidates_interviews.sections section
+        ON section.id = COALESCE(question.section_id, task.section_id)
+      WHERE interview.candidate_id = profile.id
+    ) completed
+    ORDER BY completed.section_code
+  ) AS completed_section_codes
+`;
 type RosterRow = Record<string, unknown> & { face_photo_key: string | null };
 
 async function publicRosterCandidate({
@@ -591,7 +612,7 @@ router.get("/roster", async (req, res) => {
       : candidateProfileColumns;
   try {
     const result = await pool.query<RosterRow>(`
-      SELECT ${columns}, numbers.candidate_number, ${rosterFacePhoto}
+      SELECT ${columns}, numbers.candidate_number, ${rosterFacePhoto}, ${rosterCompletedSections}
       ${candidateRosterView}
       WHERE NOT numbers.is_blacklisted
       ORDER BY surname, name, profile.id
@@ -617,7 +638,7 @@ router.get("/roster/:id", async (req, res) => {
   try {
     const result = await pool.query<RosterRow>(
       `
-      SELECT ${candidateProfileColumns}, numbers.candidate_number, ${rosterFacePhoto}
+      SELECT ${candidateProfileColumns}, numbers.candidate_number, ${rosterFacePhoto}, ${rosterCompletedSections}
       ${candidateRosterView}
       WHERE profile.id = $1
     `,
@@ -839,6 +860,13 @@ router.delete("/photos/all", async (req, res) => {
       SET picture_id = NULL
       WHERE picture_id IS NOT NULL
     `);
+    await client.query(`DELETE FROM candidates_interviews.candidate_notes`);
+    const clearedNumbers = await client.query(`
+      UPDATE candidates_interviews.candidates_info
+      SET candidate_number = NULL
+      WHERE candidate_number IS NOT NULL
+      RETURNING id
+    `);
     await client.query(`
       TRUNCATE TABLE
         candidates_interviews.candidate_interview_pictures,
@@ -847,7 +875,10 @@ router.delete("/photos/all", async (req, res) => {
     `);
     await client.query("COMMIT");
 
-    return res.json({ deleted: pictures.rowCount ?? 0 });
+    return res.json({
+      deleted: pictures.rowCount ?? 0,
+      candidate_numbers_cleared: clearedNumbers.rowCount ?? 0,
+    });
   } catch (error) {
     await client.query("ROLLBACK");
     console.error("Error deleting all candidate photos:", error);
