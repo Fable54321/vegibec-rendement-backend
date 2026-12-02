@@ -689,6 +689,92 @@ router.get("/roster/:id/photos", async (req, res) => {
   }
 });
 
+router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
+  const candidateId = Number(req.params.id);
+  const photoId = Number(req.params.photoId);
+  if (!/^\d+$/.test(req.params.id) || !isCandidateId(candidateId)) {
+    return res.status(400).json({ error: "Identifiant du candidat invalide." });
+  }
+  if (!/^\d+$/.test(req.params.photoId) || !isCandidateId(photoId)) {
+    return res.status(400).json({ error: "Identifiant de photo invalide." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const selected = await client.query<{
+      client_submission_id: string | null;
+      display_order: number;
+    }>(
+      `
+      SELECT client_submission_id, display_order
+      FROM candidates_interviews.candidate_pictures
+      WHERE id = $1 AND candidate_id = $2
+      FOR UPDATE
+    `,
+      [photoId, candidateId],
+    );
+    const photo = selected.rows[0];
+    if (!photo) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Photo introuvable pour ce candidat." });
+    }
+
+    if (photo.client_submission_id && photo.display_order !== 1) {
+      await client.query(
+        `
+        UPDATE candidates_interviews.candidate_pictures
+        SET display_order = CASE
+          WHEN id = $1 THEN 1
+          WHEN display_order = 1 THEN $2
+          ELSE display_order
+        END
+        WHERE client_submission_id = $3
+          AND display_order IN (1, $2)
+      `,
+        [photoId, photo.display_order, photo.client_submission_id],
+      );
+    }
+
+    await client.query(
+      `
+      UPDATE candidates_interviews.candidate_pictures
+      SET is_additional = true
+      WHERE candidate_id = $1
+    `,
+      [candidateId],
+    );
+    if (photo.client_submission_id) {
+      await client.query(
+        `
+        UPDATE candidates_interviews.candidate_pictures
+        SET is_additional = false
+        WHERE candidate_id = $1 AND client_submission_id = $2
+      `,
+        [candidateId, photo.client_submission_id],
+      );
+    } else {
+      await client.query(
+        `
+        UPDATE candidates_interviews.candidate_pictures
+        SET display_order = 1, is_additional = false
+        WHERE id = $1
+      `,
+        [photoId],
+      );
+    }
+
+    await client.query("COMMIT");
+    return res.json({ candidate_id: candidateId, primary_picture_id: photoId });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Error updating candidate face photo:", error);
+    return res.status(500).json({ error: "Impossible de modifier la photo de face." });
+  } finally {
+    client.release();
+  }
+});
+
 router.get("/candidates", async (req, res) => {
   if (!req.user?.id) {
     return res.status(401).json({ error: "Utilisateur non authentifié." });
