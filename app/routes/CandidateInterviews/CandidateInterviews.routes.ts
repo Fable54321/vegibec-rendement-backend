@@ -56,11 +56,12 @@ type CreatedInterview = {
   phone_number_2: string | null;
   general_information_comment: string | null;
   client_submission_id: string;
+  section_code: string | null;
 };
 
 const createdInterviewColumns = `
   id, candidate_id, first_name, last_name, phone_number_1,
-  phone_number_2, general_information_comment, client_submission_id
+  phone_number_2, general_information_comment, client_submission_id, section_code
 `;
 
 const router = Router();
@@ -1069,7 +1070,7 @@ router.post(
 );
 
 type CompletedInterviewRow = {
-  id: number;
+  id: number | string;
   candidate_id: number;
   candidate_number: string | null;
   first_name: string;
@@ -1080,6 +1081,7 @@ type CompletedInterviewRow = {
   general_information_comment: string | null;
   completed_at: string | null;
   face_photo_key: string | null;
+  section_codes?: string[];
 };
 
 const completedInterviewSelect = `
@@ -1114,6 +1116,93 @@ const completedInterviewSelect = `
     ON legacy_picture.id = interview.picture_id
 `;
 
+const completedInterviewGroupingCtes = `
+  WITH required_sections AS (
+    SELECT section.id, section.code, section.name, section.display_order
+    FROM candidates_interviews.sections section
+    WHERE section.is_active = TRUE
+      AND (
+        EXISTS (
+          SELECT 1 FROM candidates_interviews.questions question
+          WHERE question.section_id = section.id AND question.is_active = TRUE
+        )
+        OR EXISTS (
+          SELECT 1 FROM candidates_interviews.practical_tasks task
+          WHERE task.section_id = section.id AND task.is_active = TRUE
+        )
+      )
+  ), interview_section_coverage AS (
+    SELECT interview.id AS interview_id, interview.candidate_id, interview.section_code
+    FROM candidates_interviews.candidates_interviews interview
+    WHERE interview.section_code IS NOT NULL
+    UNION
+    SELECT DISTINCT interview.id, interview.candidate_id, section.code
+    FROM candidates_interviews.candidates_interviews interview
+    JOIN candidates_interviews.answers answer ON answer.interview_id = interview.id
+    LEFT JOIN candidates_interviews.questions question ON question.id = answer.question_id
+    LEFT JOIN candidates_interviews.practical_tasks task ON task.id = answer.practical_task_id
+    JOIN candidates_interviews.sections section
+      ON section.id = COALESCE(question.section_id, task.section_id)
+  ), latest_sections AS (
+    SELECT DISTINCT ON (coverage.candidate_id, coverage.section_code)
+      coverage.candidate_id,
+      coverage.section_code,
+      coverage.interview_id
+    FROM interview_section_coverage coverage
+    JOIN required_sections required ON required.code = coverage.section_code
+    ORDER BY coverage.candidate_id, coverage.section_code, coverage.interview_id DESC
+  ), complete_groups AS (
+    SELECT
+      latest.candidate_id,
+      max(latest.interview_id) AS latest_interview_id,
+      array_agg(latest.interview_id) AS interview_ids,
+      (SELECT array_agg(required.code ORDER BY required.display_order, required.id)
+       FROM required_sections required) AS section_codes
+    FROM latest_sections latest
+    GROUP BY latest.candidate_id
+    HAVING count(DISTINCT latest.section_code) = (SELECT count(*) FROM required_sections)
+      AND (SELECT count(*) FROM required_sections) = 3
+  )
+`;
+
+export const completedInterviewGroupsSelect = (where = "") => `
+  ${completedInterviewGroupingCtes}
+  SELECT
+    'candidate-' || candidate.id::text AS id,
+    candidate.id AS candidate_id,
+    candidate.candidate_number,
+    candidate.name AS first_name,
+    candidate.surname AS last_name,
+    candidate.is_blacklisted,
+    candidate.is_taken,
+    candidate.not_taken_comment,
+    representative.general_information_comment,
+    (
+      SELECT max(answer.updated_at)::text
+      FROM candidates_interviews.answers answer
+      WHERE answer.interview_id = ANY(complete.interview_ids)
+    ) AS completed_at,
+    COALESCE(face_photo.s3_key, legacy_picture.s3_key) AS face_photo_key,
+    complete.section_codes
+  FROM complete_groups complete
+  JOIN candidates_interviews.candidates_info candidate ON candidate.id = complete.candidate_id
+  JOIN candidates_interviews.candidates_interviews representative
+    ON representative.id = complete.latest_interview_id
+  LEFT JOIN LATERAL (
+    SELECT picture.s3_key
+    FROM candidates_interviews.candidate_pictures picture
+    WHERE picture.candidate_id = candidate.id
+      AND picture.display_order = 1
+      AND NOT picture.is_additional
+    ORDER BY picture.id DESC
+    LIMIT 1
+  ) face_photo ON TRUE
+  LEFT JOIN candidates_interviews.candidate_pictures legacy_picture
+    ON legacy_picture.id = representative.picture_id
+  ${where}
+  ORDER BY completed_at DESC NULLS LAST, complete.latest_interview_id DESC
+`;
+
 async function publicCompletedInterview({
   face_photo_key,
   ...interview
@@ -1128,10 +1217,7 @@ async function publicCompletedInterview({
 
 router.get("/", async (_req, res) => {
   try {
-    const result = await pool.query<CompletedInterviewRow>(`
-      ${completedInterviewSelect}
-      ORDER BY completed_at DESC NULLS LAST, interview.id DESC
-    `);
+    const result = await pool.query<CompletedInterviewRow>(completedInterviewGroupsSelect());
     const interviews = await Promise.all(
       result.rows.map(publicCompletedInterview),
     );
@@ -1190,6 +1276,62 @@ router.put("/roster/:id/decision", async (req, res) => {
     return res
       .status(500)
       .json({ error: "Impossible d\u2019enregistrer la d\u00e9cision." });
+  }
+});
+
+router.get("/results/:id", async (req, res) => {
+  const match = /^candidate-(\d+)$/.exec(req.params.id);
+  const candidateId = match ? Number(match[1]) : NaN;
+  if (!isCandidateId(candidateId)) {
+    return res.status(400).json({ error: "Identifiant de résultat invalide." });
+  }
+
+  try {
+    const [interviewResult, answersResult] = await Promise.all([
+      pool.query<CompletedInterviewRow>(completedInterviewGroupsSelect("WHERE candidate.id = $1"), [candidateId]),
+      pool.query<{
+        id: number;
+        question_id: number | null;
+        practical_task_id: string | null;
+        question_text: string;
+        section_name: string;
+        section_code: string;
+        value: unknown;
+      }>(`
+        ${completedInterviewGroupingCtes}
+        SELECT
+          answer.id,
+          answer.question_id,
+          answer.practical_task_id,
+          COALESCE(question.question_text, task.description) AS question_text,
+          required.name AS section_name,
+          required.code AS section_code,
+          answer.answer_value AS value
+        FROM complete_groups complete
+        JOIN latest_sections latest ON latest.candidate_id = complete.candidate_id
+        JOIN required_sections required ON required.code = latest.section_code
+        JOIN candidates_interviews.answers answer ON answer.interview_id = latest.interview_id
+        LEFT JOIN candidates_interviews.questions question ON question.id = answer.question_id
+        LEFT JOIN candidates_interviews.practical_tasks task ON task.id = answer.practical_task_id
+        WHERE complete.candidate_id = $1
+          AND COALESCE(question.section_id, task.section_id) = required.id
+        ORDER BY required.display_order,
+          COALESCE(question.display_order, task.display_order), answer.id
+      `, [candidateId]),
+    ]);
+    const interview = interviewResult.rows[0];
+    if (!interview) {
+      return res.status(404).json({ error: "Les trois sections ne sont pas encore terminées." });
+    }
+    return res.set("Cache-Control", "no-store").json({
+      interview: {
+        ...await publicCompletedInterview(interview),
+        answers: answersResult.rows,
+      },
+    });
+  } catch (error) {
+    console.error("Error loading a completed grouped interview:", error);
+    return res.status(500).json({ error: "Impossible de charger ce résultat d’entrevue." });
   }
 });
 
@@ -1276,6 +1418,10 @@ router.post("/", async (req, res) => {
     typeof req.body?.client_submission_id === "string"
       ? req.body.client_submission_id.trim()
       : "";
+  const sectionCode =
+    typeof req.body?.section_code === "string"
+      ? req.body.section_code.trim().toLocaleLowerCase()
+      : "";
   const rawComment: unknown = req.body?.general_information_comment;
   const generalInformationComment =
     typeof rawComment === "string" ? rawComment.trim() || null : null;
@@ -1332,6 +1478,9 @@ router.post("/", async (req, res) => {
     candidateFieldErrors.client_submission_id =
       "L'identifiant de soumission est invalide.";
   }
+  if (sectionCode && (sectionCode.length > 100 || !/^[a-z0-9_-]+$/.test(sectionCode))) {
+    candidateFieldErrors.section_code = "La section d’entrevue est invalide.";
+  }
 
   if (Object.keys(candidateFieldErrors).length > 0) {
     return res.status(400).json({
@@ -1370,6 +1519,14 @@ router.post("/", async (req, res) => {
         [interview.id, generalInformationComment],
       );
       interview.general_information_comment = generalInformationComment;
+    }
+    if (interview?.section_code === null && sectionCode) {
+      await client.query(
+        `UPDATE candidates_interviews.candidates_interviews
+         SET section_code = $2 WHERE id = $1`,
+        [interview.id, sectionCode],
+      );
+      interview.section_code = sectionCode;
     }
     return interview;
   }
@@ -1482,7 +1639,41 @@ router.post("/", async (req, res) => {
 
     const fieldErrors: Record<string, string> = {};
 
-    for (const question of questionsResult.rows) {
+    const validSectionCodes = new Set([
+      ...questionsResult.rows.map((question) => question.section_code),
+      ...practicalTasksResult.rows.map((task) => task.section_code),
+    ]);
+    if (sectionCode && !validSectionCodes.has(sectionCode)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Cette section d’entrevue n’est pas active." });
+    }
+
+    const submittedSectionCodes = new Set([
+      ...[...answersByQuestionId.keys()].map((id) => questionsResult.rows.find((item) => item.id === id)?.section_code),
+      ...[...answersByPracticalTaskId.keys()].map((id) => practicalTasksResult.rows.find((item) => item.id === id)?.section_code),
+    ].filter((code): code is string => Boolean(code)));
+    if (!sectionCode && (
+      validSectionCodes.size !== 3
+      || [...validSectionCodes].some((code) => !submittedSectionCodes.has(code))
+    )) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Sélectionnez la section correspondant à cette entrevue." });
+    }
+
+    for (const questionId of answersByQuestionId.keys()) {
+      const question = questionsResult.rows.find((item) => item.id === questionId);
+      if (sectionCode && question?.section_code !== sectionCode) {
+        fieldErrors[String(questionId)] = "Cette réponse appartient à une autre section.";
+      }
+    }
+    for (const taskId of answersByPracticalTaskId.keys()) {
+      const task = practicalTasksResult.rows.find((item) => item.id === taskId);
+      if (sectionCode && task?.section_code !== sectionCode) {
+        fieldErrors[taskId] = "Cette réponse appartient à une autre section.";
+      }
+    }
+
+    for (const question of questionsResult.rows.filter((item) => !sectionCode || item.section_code === sectionCode)) {
       const validationError = validateAnswer(
         question,
         answersByQuestionId.get(question.id),
@@ -1501,7 +1692,7 @@ router.post("/", async (req, res) => {
         "Une réponse est requise.";
     }
 
-    for (const task of practicalTasksResult.rows) {
+    for (const task of practicalTasksResult.rows.filter((item) => !sectionCode || item.section_code === sectionCode)) {
       const validationError = validatePracticalTaskAnswer(
         answersByPracticalTaskId.get(task.id),
       );
@@ -1526,9 +1717,10 @@ router.post("/", async (req, res) => {
           phone_number_1,
           phone_number_2,
           general_information_comment,
-          client_submission_id
+          client_submission_id,
+          section_code
         )
-        VALUES ($1, NULL, $2, $3, $4, NULLIF($5, ''), $6, $7)
+        VALUES ($1, NULL, $2, $3, $4, NULLIF($5, ''), $6, $7, $8)
         ON CONFLICT (client_submission_id) WHERE client_submission_id IS NOT NULL
         DO NOTHING
         RETURNING ${createdInterviewColumns}
@@ -1541,6 +1733,7 @@ router.post("/", async (req, res) => {
         phoneNumber2,
         generalInformationComment,
         clientSubmissionId,
+        sectionCode || null,
       ],
     );
 
