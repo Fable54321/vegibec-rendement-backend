@@ -206,8 +206,8 @@ const cleanPurchaseRequestItems = (items: PurchaseRequestIncomingItem[]) => {
 }
 
 const router = express.Router()
-const TEMP_PURCHASE_REQUEST_RECIPIENT = "programmation@vegibec.com"
-const PURCHASE_BUYER_FALLBACK_RECIPIENT = "achats@vegibec.com"
+const PURCHASE_TEAM_FALLBACK_RECIPIENT = "achats@vegibec.com"
+const FINANCE_FALLBACK_RECIPIENT = "finance@vegibec.com"
 const CONFLICT_REQUESTER_EMAIL = "achats@vegibec.com"
 
 type PurchaseRequestRecipientSource = {
@@ -239,9 +239,18 @@ const uniqueRecipients = (recipients: string[]) => {
   })
 }
 
+const getConfiguredRecipients = (envName: string, fallback: string) => {
+  const configuredRecipients = toRecipientArray(getEmailRecipients(envName))
+
+  return uniqueRecipients(
+    configuredRecipients.length > 0 ? configuredRecipients : [fallback]
+  )
+}
+
 const getActivePurchaseCopyRecipients = async () => {
-  const defaultCopyRecipients = toRecipientArray(
-    getEmailRecipients("PURCHASE_EMAIL_COPY")
+  const defaultCopyRecipients = getConfiguredRecipients(
+    "PURCHASE_EMAIL_COPY",
+    PURCHASE_TEAM_FALLBACK_RECIPIENT
   )
 
   const activeDelegationResult = await pool.query(
@@ -271,40 +280,15 @@ const getActivePurchaseCopyRecipients = async () => {
   ])
 }
 
-const getBuyerValidationRecipients = () => {
-  const configuredRecipients = toRecipientArray(
-    getEmailRecipients("PURCHASE_BUYER_EMAIL")
+const getFinanceApprovalRecipients = () =>
+  getConfiguredRecipients(
+    "PURCHASE_BUYER_EMAIL",
+    FINANCE_FALLBACK_RECIPIENT
   )
 
-  return uniqueRecipients(
-    configuredRecipients.length > 0
-      ? configuredRecipients
-      : [PURCHASE_BUYER_FALLBACK_RECIPIENT]
-  )
-}
+const getBuyerValidationRecipients = () => getActivePurchaseCopyRecipients()
 
-const getReadyToPurchaseRecipients = async (
-  request?: PurchaseRequestRecipientSource
-) => {
-  const requesterEmail =
-    typeof request?.requester_email === "string"
-      ? request.requester_email.trim().toLowerCase()
-      : ""
-  const recipients = uniqueRecipients([
-    ...toRecipientArray(getEmailRecipients("PURCHASE_EMAIL_COPY")),
-    ...(await getActivePurchaseCopyRecipients()),
-  ])
-
-  if (
-    requesterEmail &&
-    requesterEmail !== CONFLICT_REQUESTER_EMAIL &&
-    !recipients.some((recipient) => recipient.toLowerCase() === requesterEmail)
-  ) {
-    recipients.push(requesterEmail)
-  }
-
-  return recipients
-}
+const getReadyToPurchaseRecipients = () => getActivePurchaseCopyRecipients()
 
 const getPurchaseRequestRecipients = async (
   request?: PurchaseRequestRecipientSource
@@ -315,9 +299,7 @@ const getPurchaseRequestRecipients = async (
       : ""
 
   const recipients = uniqueRecipients([
-    ...toRecipientArray(
-      getEmailRecipients("PURCHASE_BUYER_EMAIL", TEMP_PURCHASE_REQUEST_RECIPIENT)
-    ),
+    ...getFinanceApprovalRecipients(),
     ...(await getActivePurchaseCopyRecipients()),
   ])
 
@@ -334,9 +316,7 @@ const getPurchaseRequestRecipients = async (
 
 const getPurchaseRequestReplyToRecipients = async () => {
   return uniqueRecipients([
-    ...toRecipientArray(
-      getEmailRecipients("PURCHASE_BUYER_EMAIL", TEMP_PURCHASE_REQUEST_RECIPIENT)
-    ),
+    ...getFinanceApprovalRecipients(),
     ...(await getActivePurchaseCopyRecipients()),
   ])
 }
@@ -1296,7 +1276,7 @@ router.patch("/:id/editable", async (req, res) => {
     await client.query("COMMIT")
 
     const displayRequestNumber = getPurchaseRequestDisplayNumber(updatedRequest)
-    const emailRecipients = getBuyerValidationRecipients()
+    const emailRecipients = await getBuyerValidationRecipients()
     const buyerValidationUrl = buildBuyerValidationUrl(
       req,
       updatedRequest.id,
@@ -2003,7 +1983,7 @@ const requestResult = await client.query(
       ])
       const displayRequestNumber =
         getPurchaseRequestDisplayNumber(createdRequestWithItems)
-      const emailRecipients = getBuyerValidationRecipients()
+      const emailRecipients = await getBuyerValidationRecipients()
 
       await sendPurchaseRequestEmailSafely(
         emailRecipients,
@@ -2309,7 +2289,7 @@ router.patch(
 
       if (updatedRequest.status === "pending_admin_approval" && adminApprovalToken) {
         const displayRequestNumber = getPurchaseRequestDisplayNumber(updatedRequest)
-        const emailRecipients = await getPurchaseRequestRecipients(updatedRequest)
+        const emailRecipients = getFinanceApprovalRecipients()
         const adminApprovalUrl = buildAdminApprovalUrl(
           req,
           updatedRequest.id,
@@ -2326,7 +2306,7 @@ router.patch(
 
       if (updatedRequest.status === "ready_to_purchase" && purchaseToken) {
         const displayRequestNumber = getPurchaseRequestDisplayNumber(updatedRequest)
-        const emailRecipients = await getReadyToPurchaseRecipients(updatedRequest)
+        const emailRecipients = await getReadyToPurchaseRecipients()
         const finalRequestUrl = buildFinalPurchaseRequestUrl(
           req,
           updatedRequest.id,
@@ -2532,7 +2512,7 @@ router.patch(
         const emailRecipients =
           decision === "approved"
             ? await getReadyToPurchaseRecipients()
-            : await getPurchaseRequestReplyToRecipients()
+            : await getActivePurchaseCopyRecipients()
 
         await sendPurchaseRequestEmailSafely(
           emailRecipients,
@@ -2567,7 +2547,7 @@ router.patch(
           : ""
 
         await sendPurchaseRequestEmailSafely(
-          await getPurchaseRequestReplyToRecipients(),
+          getFinanceApprovalRecipients(),
           `Tanya - rappel pour la demande d'achat #${displayRequestNumber} mise en attente`,
           `La demande d'achat #${displayRequestNumber} a été mise en attente par Tanya.
 
