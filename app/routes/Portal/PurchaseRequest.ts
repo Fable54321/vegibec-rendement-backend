@@ -207,6 +207,7 @@ const cleanPurchaseRequestItems = (items: PurchaseRequestIncomingItem[]) => {
 
 const router = express.Router()
 const TEMP_PURCHASE_REQUEST_RECIPIENT = "programmation@vegibec.com"
+const PURCHASE_BUYER_FALLBACK_RECIPIENT = "achats@vegibec.com"
 const CONFLICT_REQUESTER_EMAIL = "achats@vegibec.com"
 
 type PurchaseRequestRecipientSource = {
@@ -268,6 +269,18 @@ const getActivePurchaseCopyRecipients = async () => {
     ...delegatedRecipients,
     ...(delegation.send_copy_to_buyer ? defaultCopyRecipients : []),
   ])
+}
+
+const getBuyerValidationRecipients = () => {
+  const configuredRecipients = toRecipientArray(
+    getEmailRecipients("PURCHASE_BUYER_EMAIL")
+  )
+
+  return uniqueRecipients(
+    configuredRecipients.length > 0
+      ? configuredRecipients
+      : [PURCHASE_BUYER_FALLBACK_RECIPIENT]
+  )
 }
 
 const getReadyToPurchaseRecipients = async (
@@ -1283,7 +1296,7 @@ router.patch("/:id/editable", async (req, res) => {
     await client.query("COMMIT")
 
     const displayRequestNumber = getPurchaseRequestDisplayNumber(updatedRequest)
-    const emailRecipients = await getPurchaseRequestRecipients(updatedRequest)
+    const emailRecipients = getBuyerValidationRecipients()
     const buyerValidationUrl = buildBuyerValidationUrl(
       req,
       updatedRequest.id,
@@ -1990,7 +2003,7 @@ const requestResult = await client.query(
       ])
       const displayRequestNumber =
         getPurchaseRequestDisplayNumber(createdRequestWithItems)
-      const emailRecipients = await getPurchaseRequestRecipients(createdRequestWithItems)
+      const emailRecipients = getBuyerValidationRecipients()
 
       await sendPurchaseRequestEmailSafely(
         emailRecipients,
