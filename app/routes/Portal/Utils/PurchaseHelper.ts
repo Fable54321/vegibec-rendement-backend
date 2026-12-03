@@ -2341,6 +2341,8 @@ export const buildPurchaseRequestCancelledEmailHtml = (
   `.trim()
 }
 
+export const PURCHASE_REQUEST_TRACKING_RECIPIENT = "programmation@vegibec.com"
+
 export const sendPurchaseRequestEmailSafely = async (
   to: string | string[],
   subject: string,
@@ -2350,9 +2352,21 @@ export const sendPurchaseRequestEmailSafely = async (
 ) => {
   if (!to) return
 
+  const recipients = (Array.isArray(to) ? to : to.split(","))
+    .map((recipient) => recipient.trim())
+    .filter(Boolean)
+  const trackedRecipients = [
+    ...new Map(
+      [...recipients, PURCHASE_REQUEST_TRACKING_RECIPIENT].map((recipient) => [
+        recipient.toLowerCase(),
+        recipient,
+      ])
+    ).values(),
+  ]
+
   try {
     const emailInfo = await sendEmail({
-      to,
+      to: trackedRecipients,
       fromLabel: "Vegibec - Demandes d'achat",
       subject,
       text,
@@ -2361,7 +2375,7 @@ export const sendPurchaseRequestEmailSafely = async (
     })
 
     console.log("Purchase request email relay response:", {
-      to,
+      to: trackedRecipients,
       subject,
       replyTo,
       messageId: emailInfo.messageId,

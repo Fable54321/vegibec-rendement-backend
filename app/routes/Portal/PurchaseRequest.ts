@@ -38,6 +38,7 @@ import {
   keepAdminApprovalTokenActiveForOnWait,
   markAdminApprovalTokenUsed,
   markBuyerValidationTokenUsed,
+  PURCHASE_REQUEST_TRACKING_RECIPIENT,
   sendPurchaseRequestEmailSafely,
   uploadPurchaseRequestPictures,
   validateAdminApprovalToken,
@@ -669,8 +670,12 @@ router.post("/send-email", createPurchaseRequestLimiter, async (req, res) => {
       requester_email: cleanTo,
     })
 
+    const emailRecipients = uniqueRecipients([
+      cleanTo,
+      PURCHASE_REQUEST_TRACKING_RECIPIENT,
+    ])
     const emailInfo = await sendEmail({
-      to: cleanTo,
+      to: emailRecipients,
       replyTo: replyToRecipients,
       subject: cleanSubject,
       text: cleanMessage,
@@ -678,7 +683,7 @@ router.post("/send-email", createPurchaseRequestLimiter, async (req, res) => {
     })
 
     console.log("Purchase request email relay response:", {
-      to: cleanTo,
+      to: emailRecipients,
       replyTo: replyToRecipients,
       messageId: emailInfo.messageId,
       accepted: emailInfo.accepted,
