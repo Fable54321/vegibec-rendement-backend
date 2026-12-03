@@ -801,11 +801,12 @@ router.get("/candidates", async (req, res) => {
             profile.id AS candidate_id,
             interview.id AS interview_id,
             interview.picture_id,
-            profile.name AS first_name,
-            profile.surname AS last_name,
+            profile.surname AS first_name,
+            profile.name AS last_name,
             profile.candidate_number
           FROM candidates_interviews.candidates_info profile
           LEFT JOIN latest_interviews interview ON interview.candidate_id = profile.id
+          WHERE NOT profile.is_blacklisted
         ), candidates AS (
           SELECT DISTINCT ON (candidate_number) *
           FROM numbered_candidates
@@ -1039,7 +1040,7 @@ router.post(
       FROM candidates_interviews.candidates_info profile
       WHERE ($1::integer IS NOT NULL AND profile.id = $1)
         OR ($1::integer IS NULL AND (
-          ($2 <> '' AND lower(regexp_replace(btrim(profile.name) || ' ' || btrim(profile.surname), '\\s+', ' ', 'g')) = lower($2))
+          ($2 <> '' AND lower(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g')) = lower($2))
           OR ($2 = '' AND profile.candidate_number = $3)
         ))
       ORDER BY profile.id
@@ -1259,8 +1260,8 @@ const completedInterviewSelect = `
     interview.id,
     candidate.id AS candidate_id,
     candidate.candidate_number,
-    candidate.name AS first_name,
-    candidate.surname AS last_name,
+    candidate.surname AS first_name,
+    candidate.name AS last_name,
     candidate.is_blacklisted,
     candidate.is_taken,
     candidate.not_taken_comment,
@@ -1342,8 +1343,8 @@ export const completedInterviewGroupsSelect = (where = "") => `
     'candidate-' || candidate.id::text AS id,
     candidate.id AS candidate_id,
     candidate.candidate_number,
-    candidate.name AS first_name,
-    candidate.surname AS last_name,
+    candidate.surname AS first_name,
+    candidate.name AS last_name,
     candidate.is_blacklisted,
     candidate.is_taken,
     candidate.not_taken_comment,
@@ -1389,7 +1390,9 @@ async function publicCompletedInterview({
 
 router.get("/", async (_req, res) => {
   try {
-    const result = await pool.query<CompletedInterviewRow>(completedInterviewGroupsSelect());
+    const result = await pool.query<CompletedInterviewRow>(
+      completedInterviewGroupsSelect("WHERE NOT candidate.is_blacklisted"),
+    );
     const interviews = await Promise.all(
       result.rows.map(publicCompletedInterview),
     );
@@ -1412,7 +1415,9 @@ router.put("/roster/:id/decision", async (req, res) => {
   if (!(["taken", "not_taken", "blacklisted"] as unknown[]).includes(decision)) {
     return res.status(400).json({ error: "D\u00e9cision invalide." });
   }
-  const rawComment = req.body?.not_taken_comment;
+  // A comment belongs only to the "not taken" decision. Blacklisting never
+  // requires or stores a reason.
+  const rawComment = decision === "not_taken" ? req.body?.not_taken_comment : undefined;
   if (rawComment != null && typeof rawComment !== "string") {
     return res.status(400).json({ error: "Le commentaire doit \u00eatre du texte." });
   }
@@ -1730,13 +1735,17 @@ router.post("/", async (req, res) => {
     }
 
     const rosterMatch = isCandidateId(candidateId)
-      ? await client.query<{ id: number }>(
-          "SELECT id FROM candidates_interviews.candidates_info WHERE id = $1 AND NOT is_blacklisted FOR KEY SHARE",
+      ? await client.query<{ id: number; first_name: string; last_name: string }>(
+          `SELECT id, surname AS first_name, name AS last_name
+           FROM candidates_interviews.candidates_info
+           WHERE id = $1 AND NOT is_blacklisted
+           FOR KEY SHARE`,
           [candidateId],
         )
-      : await client.query<{ id: number }>(
-          `SELECT id FROM candidates_interviews.candidates_info
-           WHERE lower(btrim(name)) = lower($1) AND lower(btrim(surname)) = lower($2)
+      : await client.query<{ id: number; first_name: string; last_name: string }>(
+          `SELECT id, surname AS first_name, name AS last_name
+           FROM candidates_interviews.candidates_info
+           WHERE lower(btrim(surname)) = lower($1) AND lower(btrim(name)) = lower($2)
              AND NOT is_blacklisted
            LIMIT 2
            FOR KEY SHARE`,
@@ -1916,8 +1925,8 @@ router.post("/", async (req, res) => {
       `,
       [
         rosterMatch.rows[0].id,
-        firstName,
-        lastName,
+        rosterMatch.rows[0].first_name,
+        rosterMatch.rows[0].last_name,
         phoneNumber1,
         phoneNumber2,
         generalInformationComment,
