@@ -16,6 +16,7 @@ type RecognizedTransportProduct = {
 
 export type NormalizedTransportDocumentAnalysis = {
   clientName: string | null;
+  clientNumber: string | null;
   address: string | null;
   city: string | null;
   province: string | null;
@@ -96,12 +97,18 @@ export function normalizeTransportDocumentAnalysis(
 ): NormalizedTransportDocumentAnalysis {
   const rawText =
     typeof parsed?.rawText === "string" ? parsed.rawText : rawTextFallback;
+  const clientName = textOrNull(parsed?.clientName);
+  const clientNumber =
+    textOrNull(parsed?.clientNumber) ??
+    clientName?.match(/^\s*(\d+)\s*-/)?.[1] ??
+    null;
   const voyageNumber =
     normalizeTransportVoyageNumber(parsed?.voyageNumber) ??
     extractTransportVoyageNumber(rawText);
 
   return {
-    clientName: textOrNull(parsed?.clientName),
+    clientName,
+    clientNumber,
     address: textOrNull(parsed?.address),
     city: textOrNull(parsed?.city),
     province: textOrNull(parsed?.province),

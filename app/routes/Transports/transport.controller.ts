@@ -43,7 +43,7 @@ const transportDocumentRecognitionPrompt = `Read this delivery/order document ca
 
 SUPPORTED LAYOUTS: recognize both of these formats. (1) Legacy Vegibec "Chargement voyage" printed forms, using all legacy rules below. (2) Cybertrace "Commande de vente" application screenshots. First identify the layout from its visible title and structure, then apply only the corresponding layout rules. Never mix values from the two layouts.
 
-CYBERTRACE SALES-ORDER SCREEN RULE (highest priority when the window title is "Commande de vente"): the large grid on the LEFT is only a list of many orders and must be ignored completely, including its highlighted row, customer names, dates, voyage numbers, PO values, and product-free columns. Read the selected order only from the detail panel on the RIGHT and its product table across the BOTTOM. The destination comes from the right-side "Expédié à" block; use the right-side "Vendu à" block only if "Expédié à" is empty. Extract salesOrderNumber from the right-side field "No bon de commande de vente". Extract customerPo from the right-side field "PO Client". Extract loadedDate from the date directly below the right-side label "Chargé". Extract voyageNumber only from the right-side field "Voyage" or "Prochain no de voyage"; when both are blank return null and never copy a voyage from the left grid.
+CYBERTRACE SALES-ORDER SCREEN RULE (highest priority when the window title is "Commande de vente"): the large grid on the LEFT is only a list of many orders and must be ignored completely, including its highlighted row, customer names, dates, voyage numbers, PO values, and product-free columns. Read the selected order only from the detail panel on the RIGHT and its product table across the BOTTOM. The destination comes from the right-side "Expédié à" block; use the right-side "Vendu à" block only if "Expédié à" is empty. Extract clientNumber from the numeric prefix before the first hyphen in that destination selector (for example, "35 - Fermes Michel Riend..." means clientNumber "35"), even when the client name is visually truncated. Extract salesOrderNumber from the right-side field "No bon de commande de vente". Extract customerPo from the right-side field "PO Client". Extract loadedDate from the date directly below the right-side label "Chargé". Extract voyageNumber only from the right-side field "Voyage" or "Prochain no de voyage"; when both are blank return null and never copy a voyage from the left grid.
 
 CYBERTRACE PRODUCT TABLE RULE: read product rows only from the BOTTOM table. Map "Code Produit" to code, "Description" to name, and "Quantité Commandée" to quantityLabel and quantity. Do not use "Quantité Expédiée" for planning. Return lotNumber as null because "No GL" is not a lot number. For pallets, use "Nb palette réel" when it is greater than zero; otherwise use "Prévu". Map "Type palette" to palletType. The top-level pallets is the sum of those selected per-row pallet values. Read totalWeight from the bottom summary labelled "Poids total estimé". Do not calculate it and do not read totals or values from the left order list.
 
@@ -51,7 +51,7 @@ MULTIPLE-IMAGE RULE: when several images are supplied, they are different views 
 
 ADDITIONAL CYBERTRACE PRECISION RULES: customerPo must preserve every leading zero exactly and must be returned as a string. For loadedDate, use only the date below "Chargé"; never use "Commandé", "Livré", "Expédié", or "Date modifié". Read every visible bottom product row by following each value vertically from its header. Do not confuse "Quantité Commandée" with the adjacent "Quantité Expédiée", "Prix Unitaire", "No GL", "Nb palette réel", or "Prévu" values. In the bottom summary, spaces are thousands separators. The enlarged crops supersede unclear characters in the complete screenshot.
 
-DESTINATION ADDRESS RULE (highest priority): clientName, address, city, province, and postalCode must come from the destination block immediately beside or below the label "Envoyé à :" (also accept "Envoye a:", "Expédié à:", "Ship to:", "Shipped to:", or "Deliver to:"). Treat the lines grouped with that label as one block. Do not use an address from "Envoyé par", "Expédié par", "Vendu à", "Sold to", "Facturé à", sender, supplier, warehouse, or company-header blocks. If the destination block is partly readable, return the readable destination fields and null for the others. If there is no destination label or the block is ambiguous, use null rather than selecting another visible address.
+DESTINATION ADDRESS RULE (highest priority): clientName, clientNumber, address, city, province, and postalCode must come from the destination block immediately beside or below the label "Envoyé à :" (also accept "Envoye a:", "Expédié à:", "Ship to:", "Shipped to:", or "Deliver to:"). Treat the lines grouped with that label as one block. clientNumber is the explicit customer number or the numeric prefix before the first hyphen in the destination client label; preserve leading zeroes and return it as a string. Do not use an address from "Envoyé par", "Expédié par", "Vendu à", "Sold to", "Facturé à", sender, supplier, warehouse, or company-header blocks. If the destination block is partly readable, return the readable destination fields and null for the others. If there is no destination label or the block is ambiguous, use null rather than selecting another visible address.
 
 ITEM TABLE COLUMN RULE (highest priority for products): identify the table headers first and follow each row vertically under those headers. The value in the "Code" column is the product code and is the only value that may be returned as code. The adjacent "Lot #" / "Lot" column is traceability data, never a product identifier: return it only as lotNumber and never copy it into code, even when it is numeric or looks like a product code. If the Code cell cannot be read confidently, return code as null; do not substitute the lot number, item number, quantity, or any other number. The product is defined by the Code cell, not by Lot # or the item description.
 
@@ -110,12 +110,12 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
           response_format: { type: "json_schema", json_schema: { name: "transport_document", strict: true, schema: {
             type: "object", additionalProperties: false,
             properties: {
-              clientName: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] },
+              clientName: { type: ["string", "null"] }, clientNumber: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] },
               province: { type: ["string", "null"] }, postalCode: { type: ["string", "null"] }, customerPo: { type: ["string", "null"] }, salesOrderNumber: { type: ["string", "null"] }, voyageNumber: { type: ["string", "null"] }, loadedDate: { type: ["string", "null"] },
               pallets: { type: ["integer", "null"] }, totalWeight: { type: ["number", "null"] }, rawText: { type: "string" },
               products: { type: "array", items: { type: "object", additionalProperties: false,
                 properties: { code: { type: ["string", "null"] }, lotNumber: { type: ["string", "null"] }, name: { type: ["string", "null"] }, quantityLabel: { type: ["string", "null"] }, quantity: { type: ["number", "null"] }, pallets: { type: ["number", "null"] }, palletType: { type: ["string", "null"] }, unit: { type: ["string", "null"] } }, required: ["code", "lotNumber", "name", "quantityLabel", "quantity", "pallets", "palletType", "unit"] } },
-            }, required: ["clientName", "address", "city", "province", "postalCode", "customerPo", "salesOrderNumber", "voyageNumber", "loadedDate", "pallets", "totalWeight", "rawText", "products"]
+            }, required: ["clientName", "clientNumber", "address", "city", "province", "postalCode", "customerPo", "salesOrderNumber", "voyageNumber", "loadedDate", "pallets", "totalWeight", "rawText", "products"]
           } } }, max_tokens: 2500,
         }),
       });
@@ -152,14 +152,14 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
         text: { format: { type: "json_schema", name: "transport_document", strict: true, schema: {
           type: "object", additionalProperties: false,
           properties: {
-            clientName: { type: ["string", "null"] }, address: { type: ["string", "null"] },
+            clientName: { type: ["string", "null"] }, clientNumber: { type: ["string", "null"] }, address: { type: ["string", "null"] },
             city: { type: ["string", "null"] }, province: { type: ["string", "null"] },
             postalCode: { type: ["string", "null"] }, customerPo: { type: ["string", "null"] }, salesOrderNumber: { type: ["string", "null"] }, voyageNumber: { type: ["string", "null"] }, loadedDate: { type: ["string", "null"] },
             pallets: { type: ["integer", "null"] }, totalWeight: { type: ["number", "null"] }, rawText: { type: "string" },
             products: { type: "array", items: { type: "object", additionalProperties: false,
               properties: { code: { type: ["string", "null"] }, lotNumber: { type: ["string", "null"] }, name: { type: ["string", "null"] }, quantityLabel: { type: ["string", "null"] }, quantity: { type: ["number", "null"] }, pallets: { type: ["number", "null"] }, palletType: { type: ["string", "null"] }, unit: { type: ["string", "null"] } },
               required: ["code", "lotNumber", "name", "quantityLabel", "quantity", "pallets", "palletType", "unit"] } },
-          }, required: ["clientName", "address", "city", "province", "postalCode", "customerPo", "salesOrderNumber", "voyageNumber", "loadedDate", "pallets", "totalWeight", "rawText", "products"]
+          }, required: ["clientName", "clientNumber", "address", "city", "province", "postalCode", "customerPo", "salesOrderNumber", "voyageNumber", "loadedDate", "pallets", "totalWeight", "rawText", "products"]
         } } },
         max_output_tokens: 2500,
       }),
@@ -648,7 +648,8 @@ export async function optimizeRoute(
 export async function getClientStops(_req: Request, res: Response): Promise<void> {
   try {
     const result = await pool.query(`
-      SELECT a.id, a.client_id, c.name AS client_name, a.site_number, a.site_name,
+      SELECT a.id, a.client_id, c.name AS client_name, c.client_number,
+        a.site_number, a.site_name,
         a.address, a.city, a.postal_code, a.province, a.country,
         a.latitude, a.longitude, a.delivery_region_id,
         dr.name AS delivery_region_name, dr.position_order AS delivery_region_position_order

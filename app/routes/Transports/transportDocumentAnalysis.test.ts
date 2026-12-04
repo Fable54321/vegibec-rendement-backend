@@ -71,6 +71,7 @@ test("uses the recognized No Voyage value and falls back to the transcription", 
 test("preserves Cybertrace sales-order fields", () => {
   const analysis = normalizeTransportDocumentAnalysis({
     clientName: "33 - Forino Import Export inc.",
+    clientNumber: "0033",
     customerPo: "43366",
     salesOrderNumber: "214114",
     loadedDate: "2026-11-19",
@@ -90,9 +91,21 @@ test("preserves Cybertrace sales-order fields", () => {
   });
 
   assert.equal(analysis.salesOrderNumber, "214114");
+  assert.equal(analysis.clientNumber, "0033");
   assert.equal(analysis.customerPo, "43366");
   assert.equal(analysis.pallets, 24);
   assert.equal(analysis.totalWeight, 48000);
   assert.equal(analysis.products[0].code, "380");
   assert.equal(analysis.products[0].quantity, 960);
+});
+
+test("extracts the client number from the client label when needed", () => {
+  const analysis = normalizeTransportDocumentAnalysis({
+    clientName: "0035 - Fermes Michel Riendeau",
+    clientNumber: null,
+    rawText: "Commande de vente",
+    products: [],
+  });
+
+  assert.equal(analysis.clientNumber, "0035");
 });
