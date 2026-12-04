@@ -34,6 +34,7 @@ export async function listSavedOrders(req: Request, res: Response): Promise<void
                    'site_name', a.site_name,
                    'city', a.city,
                    'recognized_client_name', i.recognized_client_name,
+                   'recognized_client_number', i.recognized_client_number,
                    'recognized_address', i.recognized_address,
                    'recognized_city', i.recognized_city,
                    'recognized_postal_code', i.recognized_postal_code,

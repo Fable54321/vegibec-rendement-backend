@@ -218,6 +218,7 @@ export async function ensureTransportScanTables(): Promise<void> {
       pallets INTEGER NOT NULL CHECK (pallets BETWEEN 1 AND 30),
       recognized_text TEXT,
       recognized_client_name TEXT,
+      recognized_client_number TEXT,
       recognized_address TEXT,
       recognized_city TEXT,
       recognized_postal_code TEXT,
@@ -232,6 +233,7 @@ export async function ensureTransportScanTables(): Promise<void> {
     ALTER TABLE logistics.transport_scan_items ALTER COLUMN address_id DROP NOT NULL;
     ALTER TABLE logistics.transport_scan_items ADD COLUMN IF NOT EXISTS recognized_text TEXT;
     ALTER TABLE logistics.transport_scan_items ADD COLUMN IF NOT EXISTS recognized_client_name TEXT;
+    ALTER TABLE logistics.transport_scan_items ADD COLUMN IF NOT EXISTS recognized_client_number TEXT;
     ALTER TABLE logistics.transport_scan_items ADD COLUMN IF NOT EXISTS recognized_address TEXT;
     ALTER TABLE logistics.transport_scan_items ADD COLUMN IF NOT EXISTS recognized_city TEXT;
     ALTER TABLE logistics.transport_scan_items ADD COLUMN IF NOT EXISTS recognized_postal_code TEXT;
@@ -279,7 +281,8 @@ export async function getScanSession(req: Request, res: Response): Promise<void>
     if (!session.rows.length) { res.status(404).json({ error: "Scan session not found or expired" }); return; }
     const items = await pool.query(
       `SELECT i.id, i.address_id, i.pallets, i.created_at, i.recognized_text,
-              i.recognized_client_name, i.recognized_address, i.recognized_city,
+              i.recognized_client_name, i.recognized_client_number,
+              i.recognized_address, i.recognized_city,
               i.recognized_postal_code, i.recognized_voyage_number,
               i.recognized_sales_order_number,
               i.loaded_date::text AS loaded_date,
@@ -416,18 +419,19 @@ export async function addScanSessionItem(req: Request, res: Response): Promise<v
     const result = await pool.query(
       `INSERT INTO logistics.transport_scan_items
        (session_token, address_id, pallets, recognized_text, recognized_client_name,
-        recognized_address, recognized_city, recognized_postal_code,
+         recognized_client_number, recognized_address, recognized_city, recognized_postal_code,
         recognized_voyage_number, recognized_sales_order_number, product_matches,
         estimated_weight, loaded_date)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13::date)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::date)
        ON CONFLICT (session_token, recognized_voyage_number)
          WHERE recognized_voyage_number IS NOT NULL DO NOTHING
        RETURNING id, address_id, pallets, created_at, product_matches,
                  estimated_weight, recognized_voyage_number,
                  loaded_date::text AS loaded_date`,
       [req.params.token, addressId, pallets, recognizedText,
-       req.body?.recognizedClientName || null, req.body?.recognizedAddress || null,
-       req.body?.recognizedCity || null, req.body?.recognizedPostalCode || null,
+        req.body?.recognizedClientName || null, req.body?.recognizedClientNumber || null,
+        req.body?.recognizedAddress || null, req.body?.recognizedCity || null,
+        req.body?.recognizedPostalCode || null,
        recognizedVoyageNumber, recognizedSalesOrderNumber,
        JSON.stringify(productMatches), estimatedWeight, loadedDate],
     );
