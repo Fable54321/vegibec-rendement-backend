@@ -32,6 +32,93 @@ interface OptimizeRouteBody {
   matrixOnly?: boolean;
 }
 
+type TransportRecognitionProvider = "openai" | "openrouter" | "unconfigured";
+
+type TransportRecognitionStage =
+  | "configuration"
+  | "input-validation"
+  | "provider-request"
+  | "provider-response-read"
+  | "provider-response-parse"
+  | "provider-rejected"
+  | "model-output-validation"
+  | "model-output-parse"
+  | "analysis-normalization";
+
+function safeRecognitionDiagnosticText(
+  value: unknown,
+  maximumLength = 2_000,
+): string | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+
+  return value
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=_-]+/gi, "[redacted image data]")
+    .replace(/(bearer\s+)[^\s,;]+/gi, "$1[redacted]")
+    .replace(/\bsk-[a-z0-9_-]{8,}\b/gi, "[redacted API key]")
+    .replace(/[a-z0-9+/=_-]{200,}/gi, "[redacted encoded data]")
+    .slice(0, maximumLength);
+}
+
+function recognitionErrorDetails(error: unknown): Record<string, unknown> {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: safeRecognitionDiagnosticText(error.message),
+      stack: safeRecognitionDiagnosticText(error.stack, 8_000),
+    };
+  }
+
+  return {
+    name: "NonErrorThrown",
+    message: safeRecognitionDiagnosticText(String(error)),
+  };
+}
+
+function parseRecognitionJson(value: string, source: string): any {
+  try {
+    return JSON.parse(value);
+  } catch (error) {
+    const position = error instanceof Error
+      ? error.message.match(/position\s+\d+/i)?.[0]
+      : undefined;
+    throw new SyntaxError(
+      `${source} returned invalid JSON${position ? ` at ${position}` : ""} (${value.length} characters)`,
+    );
+  }
+}
+
+function upstreamRecognitionErrorDetails(payload: any): Record<string, unknown> | undefined {
+  const upstreamError = payload?.error;
+  if (!upstreamError) return undefined;
+
+  return {
+    code: safeRecognitionDiagnosticText(String(upstreamError.code ?? "")) || undefined,
+    type: safeRecognitionDiagnosticText(String(upstreamError.type ?? "")) || undefined,
+    param: safeRecognitionDiagnosticText(String(upstreamError.param ?? "")) || undefined,
+    message: safeRecognitionDiagnosticText(upstreamError.message),
+  };
+}
+
+function recognitionImageDetails(value: string, index: number): Record<string, unknown> {
+  const match = value.match(/^data:(image\/(?:jpeg|png|webp));base64,/i);
+  const encodedCharacters = match ? Math.max(0, value.length - match[0].length) : value.length;
+
+  return {
+    position: index + 1,
+    mimeType: match?.[1]?.toLowerCase() ?? null,
+    dataUrlCharacters: value.length,
+    encodedCharacters,
+    approximateDecodedBytes: match ? Math.ceil(encodedCharacters * 0.75) : null,
+  };
+}
+
+function getRecognitionRequestId(req: Request): string {
+  const suppliedRequestId = req.get("x-request-id")?.trim();
+  return suppliedRequestId && /^[a-z0-9._:-]{1,128}$/i.test(suppliedRequestId)
+    ? suppliedRequestId
+    : crypto.randomUUID();
+}
+
 function validDateOnly(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split("-").map(Number);
@@ -70,23 +157,96 @@ PALLET RULE: for every item row, pallets is only the numeric value from that row
 For every item-table row, extract code only from Code, lotNumber only from Lot #, name only from Item, quantityLabel and quantity according to the quantity rule, and pallet information according to the pallet rule. Extract totalWeight only from the value printed next to "Poids total" / "Total weight" on the document; return the numeric pound value and do not calculate it from item rows. Extract customerPo specifically from the field labelled "PO" / "P.O."; do not substitute "No Com.", "Bon Com.", trip number, lot number, or barcode content. Also return a faithful transcription. Never invent missing values; use null. French and English documents are expected.`;
 
 export async function analyzeTransportDocument(req: Request, res: Response): Promise<void> {
+  const startedAt = Date.now();
+  const recognitionRequestId = getRecognitionRequestId(req);
+  res.setHeader("X-Recognition-Request-Id", recognitionRequestId);
+
   const apiKey = process.env.OPENAI_API_KEY;
   const openRouterApiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey && !openRouterApiKey) { res.status(503).json({ error: "La reconnaissance intelligente n’est pas configurée." }); return; }
+  const provider: TransportRecognitionProvider = openRouterApiKey
+    ? "openrouter"
+    : apiKey
+      ? "openai"
+      : "unconfigured";
+  const model = provider === "openrouter"
+    ? process.env.OPENROUTER_VISION_MODEL || "dots-studio/dots-3-note-preview:free"
+    : provider === "openai"
+      ? process.env.OPENAI_VISION_MODEL || "gpt-4o"
+      : null;
+  const access = req.params.token ? "public-scan" : "portal";
+  let stage: TransportRecognitionStage = "configuration";
+  let upstreamStatus: number | undefined;
+  let upstreamStatusText: string | undefined;
+  let upstreamContentType: string | undefined;
+  let upstreamRequestId: string | undefined;
+  let upstreamResponseId: string | undefined;
+  let upstreamResponseCharacters: number | undefined;
+  let upstreamError: Record<string, unknown> | undefined;
+
   const imageDataUrl = typeof req.body?.imageDataUrl === "string" ? req.body.imageDataUrl : "";
-  const detailImageDataUrls = Array.isArray(req.body?.detailImageDataUrls)
+  const suppliedDetailImages = Array.isArray(req.body?.detailImageDataUrls)
     ? req.body.detailImageDataUrls
-        .filter((value: unknown): value is string => typeof value === "string")
-        .slice(0, 2)
     : [];
+  const detailImageDataUrls = suppliedDetailImages
+    .filter((value: unknown): value is string => typeof value === "string")
+    .slice(0, 2);
   const imageDataUrls = [imageDataUrl, ...detailImageDataUrls];
+  const imageInput = {
+    suppliedDetailImageCount: suppliedDetailImages.length,
+    acceptedImageCount: imageDataUrls.length,
+    totalDataUrlCharacters: imageDataUrls.reduce((total, value) => total + value.length, 0),
+    images: imageDataUrls.map(recognitionImageDetails),
+  };
+  const logContext = () => ({
+    event: "transport_document_recognition_failed",
+    recognitionRequestId,
+    stage,
+    provider,
+    model,
+    access,
+    userId: req.user?.id ?? null,
+    durationMs: Date.now() - startedAt,
+    imageInput,
+    upstream: upstreamStatus === undefined
+      ? undefined
+      : {
+          status: upstreamStatus,
+          statusText: upstreamStatusText,
+          contentType: upstreamContentType,
+          requestId: upstreamRequestId,
+          responseId: upstreamResponseId,
+          responseCharacters: upstreamResponseCharacters,
+          error: upstreamError,
+        },
+  });
+
+  if (!apiKey && !openRouterApiKey) {
+    console.error("Transport document recognition is not configured", logContext());
+    res.status(503).json({ error: "La reconnaissance intelligente n’est pas configurée." });
+    return;
+  }
+
   const validImageDataUrl = (value: string) =>
     /^data:image\/(jpeg|png|webp);base64,/i.test(value) &&
     value.length <= 14_000_000;
+  stage = "input-validation";
   if (
     !imageDataUrls.every(validImageDataUrl) ||
     imageDataUrls.reduce((total, value) => total + value.length, 0) > 28_000_000
   ) {
+    console.warn("Transport document recognition input rejected", {
+      ...logContext(),
+      validation: {
+        allImagesHaveSupportedFormat: imageDataUrls.every((value) =>
+          /^data:image\/(jpeg|png|webp);base64,/i.test(value),
+        ),
+        allImagesWithinIndividualLimit: imageDataUrls.every(
+          (value) => value.length <= 14_000_000,
+        ),
+        withinCombinedLimit:
+          imageDataUrls.reduce((total, value) => total + value.length, 0) <= 28_000_000,
+      },
+    });
     res.status(400).json({ error: "Une image JPEG, PNG ou WebP valide est requise." }); return;
   }
   const imageSetInstruction = detailImageDataUrls.length
@@ -94,11 +254,12 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
     : "A single complete document image is supplied.";
   try {
     if (openRouterApiKey) {
+      stage = "provider-request";
       const openRouterResponse = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: { Authorization: `Bearer ${openRouterApiKey}`, "Content-Type": "application/json", "HTTP-Referer": "https://vegibec-portail.com", "X-Title": "Vegibec Portail" },
         body: JSON.stringify({
-          model: process.env.OPENROUTER_VISION_MODEL || "dots-studio/dots-3-note-preview:free",
+          model,
           messages: [{ role: "user", content: [
             { type: "text", text: `${transportDocumentRecognitionPrompt}\n${imageSetInstruction}\nReturn JSON only.` },
             ...imageDataUrls.map((url) => ({
@@ -119,11 +280,34 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
           } } }, max_tokens: 2500,
         }),
       });
-      const openRouterPayload: any = await openRouterResponse.json();
+      upstreamStatus = openRouterResponse.status;
+      upstreamStatusText = openRouterResponse.statusText;
+      upstreamContentType = openRouterResponse.headers.get("content-type") ?? undefined;
+      upstreamRequestId = openRouterResponse.headers.get("x-request-id")
+        ?? openRouterResponse.headers.get("x-openrouter-request-id")
+        ?? openRouterResponse.headers.get("cf-ray")
+        ?? undefined;
+      stage = "provider-response-read";
+      const openRouterResponseText = await openRouterResponse.text();
+      upstreamResponseCharacters = openRouterResponseText.length;
+      stage = "provider-response-parse";
+      const openRouterPayload: any = parseRecognitionJson(
+        openRouterResponseText,
+        "OpenRouter response",
+      );
+      upstreamResponseId = safeRecognitionDiagnosticText(openRouterPayload?.id, 256);
+      upstreamError = upstreamRecognitionErrorDetails(openRouterPayload);
+      stage = "provider-rejected";
       if (!openRouterResponse.ok) throw new Error(openRouterPayload?.error?.message || `OpenRouter request failed (${openRouterResponse.status})`);
+      stage = "model-output-validation";
       const content = openRouterPayload?.choices?.[0]?.message?.content;
       if (typeof content !== "string") throw new Error("OpenRouter returned no document analysis");
-      const parsed = JSON.parse(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+      stage = "model-output-parse";
+      const parsed = parseRecognitionJson(
+        content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
+        "OpenRouter model output",
+      );
+      stage = "analysis-normalization";
       const normalized = normalizeTransportDocumentAnalysis(parsed, content);
       res.json({
         ...normalized,
@@ -136,11 +320,12 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
       });
       return;
     }
+    stage = "provider-request";
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: process.env.OPENAI_VISION_MODEL || "gpt-4o",
+        model,
         input: [{ role: "user", content: [
           { type: "input_text", text: `${transportDocumentRecognitionPrompt}\n${imageSetInstruction}` },
           ...imageDataUrls.map((url) => ({
@@ -164,17 +349,47 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
         max_output_tokens: 2500,
       }),
     });
-    const payload: any = await response.json();
+    upstreamStatus = response.status;
+    upstreamStatusText = response.statusText;
+    upstreamContentType = response.headers.get("content-type") ?? undefined;
+    upstreamRequestId = response.headers.get("x-request-id")
+      ?? response.headers.get("cf-ray")
+      ?? undefined;
+    stage = "provider-response-read";
+    const responseText = await response.text();
+    upstreamResponseCharacters = responseText.length;
+    stage = "provider-response-parse";
+    const payload: any = parseRecognitionJson(responseText, "OpenAI response");
+    upstreamResponseId = safeRecognitionDiagnosticText(payload?.id, 256);
+    upstreamError = upstreamRecognitionErrorDetails(payload);
+    stage = "provider-rejected";
     if (!response.ok) {
       if (payload?.error?.code === "credit_balance_exhausted" || payload?.error?.type === "insufficient_quota") {
+        console.error("Transport document recognition provider rejected the request", {
+          ...logContext(),
+          error: recognitionErrorDetails(
+            new Error(payload?.error?.message || "OpenAI API credits exhausted"),
+          ),
+        });
         res.status(402).json({ error: "Le compte OpenAI API n’a plus de crédits. Ajoutez des crédits dans la section Billing de la plateforme OpenAI." }); return;
       }
-      if (response.status === 401) { res.status(502).json({ error: "La clé OpenAI API du serveur est invalide." }); return; }
+      if (response.status === 401) {
+        console.error("Transport document recognition provider rejected the request", {
+          ...logContext(),
+          error: recognitionErrorDetails(
+            new Error(payload?.error?.message || "OpenAI API key rejected"),
+          ),
+        });
+        res.status(502).json({ error: "La clé OpenAI API du serveur est invalide." }); return;
+      }
       throw new Error(payload?.error?.message || `OpenAI request failed (${response.status})`);
     }
+    stage = "model-output-validation";
     const outputText = payload.output_text ?? payload.output?.flatMap((item: any) => item.content ?? []).find((item: any) => item.type === "output_text")?.text;
     if (!outputText) throw new Error("OpenAI returned no document analysis");
-    const parsed = JSON.parse(outputText);
+    stage = "model-output-parse";
+    const parsed = parseRecognitionJson(outputText, "OpenAI model output");
+    stage = "analysis-normalization";
     const normalized = normalizeTransportDocumentAnalysis(parsed, outputText);
     res.json({
       ...normalized,
@@ -184,7 +399,10 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
       ),
     });
   } catch (error) {
-    console.error("OpenAI transport document analysis error:", error);
+    console.error("Transport document recognition failed", {
+      ...logContext(),
+      error: recognitionErrorDetails(error),
+    });
     res.status(502).json({ error: "La reconnaissance intelligente a échoué. Réessayez avec une photo plus nette." });
   }
 }
