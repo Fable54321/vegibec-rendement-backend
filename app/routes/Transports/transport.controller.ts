@@ -42,8 +42,14 @@ type TransportRecognitionStage =
   | "provider-response-parse"
   | "provider-rejected"
   | "model-output-validation"
+  | "model-output-truncated"
   | "model-output-parse"
   | "analysis-normalization";
+
+const NEMOTRON_OMNI_MODEL =
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free";
+const TRANSPORT_RECOGNITION_MAX_TOKENS = 8_000;
+const TRANSPORT_RECOGNITION_TOOL_NAME = "submit_transport_document";
 
 function safeRecognitionDiagnosticText(
   value: unknown,
@@ -88,15 +94,104 @@ function parseRecognitionJson(value: string, source: string): any {
 }
 
 function upstreamRecognitionErrorDetails(payload: any): Record<string, unknown> | undefined {
-  const upstreamError = payload?.error;
+  const upstreamError = payload?.error ?? payload?.choices?.[0]?.error;
   if (!upstreamError) return undefined;
+
+  const metadata = upstreamError.metadata;
 
   return {
     code: safeRecognitionDiagnosticText(String(upstreamError.code ?? "")) || undefined,
     type: safeRecognitionDiagnosticText(String(upstreamError.type ?? "")) || undefined,
     param: safeRecognitionDiagnosticText(String(upstreamError.param ?? "")) || undefined,
     message: safeRecognitionDiagnosticText(upstreamError.message),
+    metadata: metadata && typeof metadata === "object"
+      ? {
+          limitSource: safeRecognitionDiagnosticText(metadata.limit_source, 256),
+          providerName: safeRecognitionDiagnosticText(metadata.provider_name, 256),
+          retryAfterSeconds: Number.isFinite(Number(metadata.retry_after_seconds))
+            ? Number(metadata.retry_after_seconds)
+            : undefined,
+          remedyHint: safeRecognitionDiagnosticText(metadata.remedy_hint, 1_000),
+        }
+      : undefined,
   };
+}
+
+function openRouterUsageDetails(usage: any): Record<string, unknown> | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+
+  return {
+    promptTokens: Number.isFinite(Number(usage.prompt_tokens))
+      ? Number(usage.prompt_tokens)
+      : undefined,
+    completionTokens: Number.isFinite(Number(usage.completion_tokens))
+      ? Number(usage.completion_tokens)
+      : undefined,
+    reasoningTokens: Number.isFinite(
+      Number(usage.completion_tokens_details?.reasoning_tokens),
+    )
+      ? Number(usage.completion_tokens_details.reasoning_tokens)
+      : undefined,
+    totalTokens: Number.isFinite(Number(usage.total_tokens))
+      ? Number(usage.total_tokens)
+      : undefined,
+    cost: Number.isFinite(Number(usage.cost)) ? Number(usage.cost) : undefined,
+  };
+}
+
+function openAiUsageDetails(usage: any): Record<string, unknown> | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+
+  return {
+    promptTokens: Number.isFinite(Number(usage.input_tokens))
+      ? Number(usage.input_tokens)
+      : undefined,
+    completionTokens: Number.isFinite(Number(usage.output_tokens))
+      ? Number(usage.output_tokens)
+      : undefined,
+    reasoningTokens: Number.isFinite(
+      Number(usage.output_tokens_details?.reasoning_tokens),
+    )
+      ? Number(usage.output_tokens_details.reasoning_tokens)
+      : undefined,
+    totalTokens:
+      Number.isFinite(Number(usage.input_tokens))
+      && Number.isFinite(Number(usage.output_tokens))
+        ? Number(usage.input_tokens) + Number(usage.output_tokens)
+        : undefined,
+  };
+}
+
+function recognitionRateLimitDetails(headers: Headers): Record<string, unknown> | undefined {
+  const retryAfter = headers.get("retry-after") ?? undefined;
+  const limit = headers.get("x-ratelimit-limit") ?? undefined;
+  const remaining = headers.get("x-ratelimit-remaining") ?? undefined;
+  const reset = headers.get("x-ratelimit-reset") ?? undefined;
+  if (!retryAfter && !limit && !remaining && !reset) return undefined;
+
+  return { retryAfter, limit, remaining, reset };
+}
+
+function recognitionRateLimitMetadataDetails(error: any): Record<string, unknown> | undefined {
+  const metadata = error?.metadata;
+  const headers = metadata?.headers;
+  const headerValue = (name: string): string | undefined => {
+    if (!headers || typeof headers !== "object") return undefined;
+    const match = Object.entries(headers).find(
+      ([key]) => key.toLowerCase() === name.toLowerCase(),
+    );
+    return typeof match?.[1] === "string" ? match[1] : undefined;
+  };
+  const retryAfter = headerValue("retry-after")
+    ?? (Number.isFinite(Number(metadata?.retry_after_seconds))
+      ? String(metadata.retry_after_seconds)
+      : undefined);
+  const limit = headerValue("x-ratelimit-limit");
+  const remaining = headerValue("x-ratelimit-remaining");
+  const reset = headerValue("x-ratelimit-reset");
+  if (!retryAfter && !limit && !remaining && !reset) return undefined;
+
+  return { retryAfter, limit, remaining, reset };
 }
 
 function recognitionImageDetails(value: string, index: number): Record<string, unknown> {
@@ -156,6 +251,69 @@ PALLET RULE: for every item row, pallets is only the numeric value from that row
 
 For every item-table row, extract code only from Code, lotNumber only from Lot #, name only from Item, quantityLabel and quantity according to the quantity rule, and pallet information according to the pallet rule. Extract totalWeight only from the value printed next to "Poids total" / "Total weight" on the document; return the numeric pound value and do not calculate it from item rows. Extract customerPo specifically from the field labelled "PO" / "P.O."; do not substitute "No Com.", "Bon Com.", trip number, lot number, or barcode content. Also return a faithful transcription. Never invent missing values; use null. French and English documents are expected.`;
 
+const transportDocumentRecognitionSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    clientName: { type: ["string", "null"] },
+    clientNumber: { type: ["string", "null"] },
+    address: { type: ["string", "null"] },
+    city: { type: ["string", "null"] },
+    province: { type: ["string", "null"] },
+    postalCode: { type: ["string", "null"] },
+    customerPo: { type: ["string", "null"] },
+    salesOrderNumber: { type: ["string", "null"] },
+    voyageNumber: { type: ["string", "null"] },
+    loadedDate: { type: ["string", "null"] },
+    pallets: { type: ["integer", "null"] },
+    totalWeight: { type: ["number", "null"] },
+    rawText: { type: "string" },
+    products: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          code: { type: ["string", "null"] },
+          lotNumber: { type: ["string", "null"] },
+          name: { type: ["string", "null"] },
+          quantityLabel: { type: ["string", "null"] },
+          quantity: { type: ["number", "null"] },
+          pallets: { type: ["number", "null"] },
+          palletType: { type: ["string", "null"] },
+          unit: { type: ["string", "null"] },
+        },
+        required: [
+          "code",
+          "lotNumber",
+          "name",
+          "quantityLabel",
+          "quantity",
+          "pallets",
+          "palletType",
+          "unit",
+        ],
+      },
+    },
+  },
+  required: [
+    "clientName",
+    "clientNumber",
+    "address",
+    "city",
+    "province",
+    "postalCode",
+    "customerPo",
+    "salesOrderNumber",
+    "voyageNumber",
+    "loadedDate",
+    "pallets",
+    "totalWeight",
+    "rawText",
+    "products",
+  ],
+} as const;
+
 export async function analyzeTransportDocument(req: Request, res: Response): Promise<void> {
   const startedAt = Date.now();
   const recognitionRequestId = getRecognitionRequestId(req);
@@ -173,6 +331,7 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
     : provider === "openai"
       ? process.env.OPENAI_VISION_MODEL || "gpt-4o"
       : null;
+  const usesToolOutput = provider === "openrouter" && model === NEMOTRON_OMNI_MODEL;
   const access = req.params.token ? "public-scan" : "portal";
   let stage: TransportRecognitionStage = "configuration";
   let upstreamStatus: number | undefined;
@@ -181,6 +340,12 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
   let upstreamRequestId: string | undefined;
   let upstreamResponseId: string | undefined;
   let upstreamResponseCharacters: number | undefined;
+  let upstreamProvider: string | undefined;
+  let upstreamResponseModel: string | undefined;
+  let upstreamFinishReason: string | undefined;
+  let upstreamNativeFinishReason: string | undefined;
+  let upstreamUsage: Record<string, unknown> | undefined;
+  let upstreamRateLimit: Record<string, unknown> | undefined;
   let upstreamError: Record<string, unknown> | undefined;
 
   const imageDataUrl = typeof req.body?.imageDataUrl === "string" ? req.body.imageDataUrl : "";
@@ -203,6 +368,8 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
     stage,
     provider,
     model,
+    outputMode: usesToolOutput ? "tool-call" : "json-schema",
+    maxOutputTokens: TRANSPORT_RECOGNITION_MAX_TOKENS,
     access,
     userId: req.user?.id ?? null,
     durationMs: Date.now() - startedAt,
@@ -216,6 +383,12 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
           requestId: upstreamRequestId,
           responseId: upstreamResponseId,
           responseCharacters: upstreamResponseCharacters,
+          provider: upstreamProvider,
+          model: upstreamResponseModel,
+          finishReason: upstreamFinishReason,
+          nativeFinishReason: upstreamNativeFinishReason,
+          usage: upstreamUsage,
+          rateLimit: upstreamRateLimit,
           error: upstreamError,
         },
   });
@@ -261,23 +434,46 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
         body: JSON.stringify({
           model,
           messages: [{ role: "user", content: [
-            { type: "text", text: `${transportDocumentRecognitionPrompt}\n${imageSetInstruction}\nReturn JSON only.` },
+            {
+              type: "text",
+              text: `${transportDocumentRecognitionPrompt}\n${imageSetInstruction}\n${
+                usesToolOutput
+                  ? `Call ${TRANSPORT_RECOGNITION_TOOL_NAME} exactly once with the complete extracted document.`
+                  : "Return JSON only."
+              }`,
+            },
             ...imageDataUrls.map((url) => ({
               type: "image_url",
               image_url: { url },
             })),
           ] }],
           reasoning: { effort: "none", exclude: true },
-          response_format: { type: "json_schema", json_schema: { name: "transport_document", strict: true, schema: {
-            type: "object", additionalProperties: false,
-            properties: {
-              clientName: { type: ["string", "null"] }, clientNumber: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] },
-              province: { type: ["string", "null"] }, postalCode: { type: ["string", "null"] }, customerPo: { type: ["string", "null"] }, salesOrderNumber: { type: ["string", "null"] }, voyageNumber: { type: ["string", "null"] }, loadedDate: { type: ["string", "null"] },
-              pallets: { type: ["integer", "null"] }, totalWeight: { type: ["number", "null"] }, rawText: { type: "string" },
-              products: { type: "array", items: { type: "object", additionalProperties: false,
-                properties: { code: { type: ["string", "null"] }, lotNumber: { type: ["string", "null"] }, name: { type: ["string", "null"] }, quantityLabel: { type: ["string", "null"] }, quantity: { type: ["number", "null"] }, pallets: { type: ["number", "null"] }, palletType: { type: ["string", "null"] }, unit: { type: ["string", "null"] } }, required: ["code", "lotNumber", "name", "quantityLabel", "quantity", "pallets", "palletType", "unit"] } },
-            }, required: ["clientName", "clientNumber", "address", "city", "province", "postalCode", "customerPo", "salesOrderNumber", "voyageNumber", "loadedDate", "pallets", "totalWeight", "rawText", "products"]
-          } } }, max_tokens: 2500,
+          ...(usesToolOutput
+            ? {
+                tools: [{
+                  type: "function",
+                  function: {
+                    name: TRANSPORT_RECOGNITION_TOOL_NAME,
+                    description: "Submit the complete structured transport document extraction.",
+                    parameters: transportDocumentRecognitionSchema,
+                  },
+                }],
+                tool_choice: {
+                  type: "function",
+                  function: { name: TRANSPORT_RECOGNITION_TOOL_NAME },
+                },
+              }
+            : {
+                response_format: {
+                  type: "json_schema",
+                  json_schema: {
+                    name: "transport_document",
+                    strict: true,
+                    schema: transportDocumentRecognitionSchema,
+                  },
+                },
+              }),
+          max_tokens: TRANSPORT_RECOGNITION_MAX_TOKENS,
         }),
       });
       upstreamStatus = openRouterResponse.status;
@@ -287,6 +483,7 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
         ?? openRouterResponse.headers.get("x-openrouter-request-id")
         ?? openRouterResponse.headers.get("cf-ray")
         ?? undefined;
+      upstreamRateLimit = recognitionRateLimitDetails(openRouterResponse.headers);
       stage = "provider-response-read";
       const openRouterResponseText = await openRouterResponse.text();
       upstreamResponseCharacters = openRouterResponseText.length;
@@ -296,19 +493,87 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
         "OpenRouter response",
       );
       upstreamResponseId = safeRecognitionDiagnosticText(openRouterPayload?.id, 256);
+      const openRouterChoice = openRouterPayload?.choices?.[0];
+      upstreamProvider = safeRecognitionDiagnosticText(openRouterPayload?.provider, 256);
+      upstreamResponseModel = safeRecognitionDiagnosticText(openRouterPayload?.model, 256);
+      upstreamFinishReason = safeRecognitionDiagnosticText(
+        openRouterChoice?.finish_reason,
+        256,
+      );
+      upstreamNativeFinishReason = safeRecognitionDiagnosticText(
+        openRouterChoice?.native_finish_reason,
+        256,
+      );
+      upstreamUsage = openRouterUsageDetails(openRouterPayload?.usage);
       upstreamError = upstreamRecognitionErrorDetails(openRouterPayload);
       stage = "provider-rejected";
-      if (!openRouterResponse.ok) throw new Error(openRouterPayload?.error?.message || `OpenRouter request failed (${openRouterResponse.status})`);
+      const openRouterError = openRouterPayload?.error ?? openRouterChoice?.error;
+      upstreamRateLimit = upstreamRateLimit
+        ?? recognitionRateLimitMetadataDetails(openRouterError);
+      if (!openRouterResponse.ok || openRouterError) {
+        throw new Error(
+          openRouterError?.message
+            || `OpenRouter request failed (${openRouterResponse.status})`,
+        );
+      }
+      if (upstreamFinishReason === "length") {
+        stage = "model-output-truncated";
+        throw new Error(
+          `OpenRouter model output was truncated at the ${TRANSPORT_RECOGNITION_MAX_TOKENS}-token generation limit`,
+        );
+      }
+
       stage = "model-output-validation";
-      const content = openRouterPayload?.choices?.[0]?.message?.content;
-      if (typeof content !== "string") throw new Error("OpenRouter returned no document analysis");
-      stage = "model-output-parse";
-      const parsed = parseRecognitionJson(
-        content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
-        "OpenRouter model output",
-      );
+      let parsed: any;
+      let rawOutput: string;
+      if (usesToolOutput) {
+        const toolCall = Array.isArray(openRouterChoice?.message?.tool_calls)
+          ? openRouterChoice.message.tool_calls.find(
+              (candidate: any) =>
+                candidate?.function?.name === TRANSPORT_RECOGNITION_TOOL_NAME,
+            )
+          : undefined;
+        const toolArguments = toolCall?.function?.arguments;
+        if (typeof toolArguments !== "string" && (
+          !toolArguments || typeof toolArguments !== "object"
+        )) {
+          const fallbackContent = openRouterChoice?.message?.content;
+          if (typeof fallbackContent !== "string") {
+            throw new Error(
+              `OpenRouter returned no ${TRANSPORT_RECOGNITION_TOOL_NAME} tool call`,
+            );
+          }
+          stage = "model-output-parse";
+          parsed = parseRecognitionJson(
+            fallbackContent
+              .replace(/^```(?:json)?\s*/i, "")
+              .replace(/\s*```$/, ""),
+            "OpenRouter fallback model output",
+          );
+          rawOutput = fallbackContent;
+        } else {
+          stage = "model-output-parse";
+          parsed = typeof toolArguments === "string"
+            ? parseRecognitionJson(toolArguments, "OpenRouter tool arguments")
+            : toolArguments;
+          rawOutput = typeof toolArguments === "string"
+            ? toolArguments
+            : JSON.stringify(toolArguments);
+        }
+      } else {
+        const content = openRouterChoice?.message?.content;
+        if (typeof content !== "string") {
+          throw new Error("OpenRouter returned no document analysis");
+        }
+        stage = "model-output-parse";
+        parsed = parseRecognitionJson(
+          content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
+          "OpenRouter model output",
+        );
+        rawOutput = content;
+      }
       stage = "analysis-normalization";
-      const normalized = normalizeTransportDocumentAnalysis(parsed, content);
+      const normalized = normalizeTransportDocumentAnalysis(parsed, rawOutput);
       res.json({
         ...normalized,
         loadedDate: resolveTransportDocumentDate(
@@ -334,19 +599,15 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
             detail: "high",
           })),
         ] }],
-        text: { format: { type: "json_schema", name: "transport_document", strict: true, schema: {
-          type: "object", additionalProperties: false,
-          properties: {
-            clientName: { type: ["string", "null"] }, clientNumber: { type: ["string", "null"] }, address: { type: ["string", "null"] },
-            city: { type: ["string", "null"] }, province: { type: ["string", "null"] },
-            postalCode: { type: ["string", "null"] }, customerPo: { type: ["string", "null"] }, salesOrderNumber: { type: ["string", "null"] }, voyageNumber: { type: ["string", "null"] }, loadedDate: { type: ["string", "null"] },
-            pallets: { type: ["integer", "null"] }, totalWeight: { type: ["number", "null"] }, rawText: { type: "string" },
-            products: { type: "array", items: { type: "object", additionalProperties: false,
-              properties: { code: { type: ["string", "null"] }, lotNumber: { type: ["string", "null"] }, name: { type: ["string", "null"] }, quantityLabel: { type: ["string", "null"] }, quantity: { type: ["number", "null"] }, pallets: { type: ["number", "null"] }, palletType: { type: ["string", "null"] }, unit: { type: ["string", "null"] } },
-              required: ["code", "lotNumber", "name", "quantityLabel", "quantity", "pallets", "palletType", "unit"] } },
-          }, required: ["clientName", "clientNumber", "address", "city", "province", "postalCode", "customerPo", "salesOrderNumber", "voyageNumber", "loadedDate", "pallets", "totalWeight", "rawText", "products"]
-        } } },
-        max_output_tokens: 2500,
+        text: {
+          format: {
+            type: "json_schema",
+            name: "transport_document",
+            strict: true,
+            schema: transportDocumentRecognitionSchema,
+          },
+        },
+        max_output_tokens: TRANSPORT_RECOGNITION_MAX_TOKENS,
       }),
     });
     upstreamStatus = response.status;
@@ -355,12 +616,20 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
     upstreamRequestId = response.headers.get("x-request-id")
       ?? response.headers.get("cf-ray")
       ?? undefined;
+    upstreamRateLimit = recognitionRateLimitDetails(response.headers);
     stage = "provider-response-read";
     const responseText = await response.text();
     upstreamResponseCharacters = responseText.length;
     stage = "provider-response-parse";
     const payload: any = parseRecognitionJson(responseText, "OpenAI response");
     upstreamResponseId = safeRecognitionDiagnosticText(payload?.id, 256);
+    upstreamResponseModel = safeRecognitionDiagnosticText(payload?.model, 256);
+    upstreamFinishReason = safeRecognitionDiagnosticText(payload?.status, 256);
+    upstreamNativeFinishReason = safeRecognitionDiagnosticText(
+      payload?.incomplete_details?.reason,
+      256,
+    );
+    upstreamUsage = openAiUsageDetails(payload?.usage);
     upstreamError = upstreamRecognitionErrorDetails(payload);
     stage = "provider-rejected";
     if (!response.ok) {
@@ -384,6 +653,15 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
       }
       throw new Error(payload?.error?.message || `OpenAI request failed (${response.status})`);
     }
+    if (
+      payload?.status === "incomplete"
+      && payload?.incomplete_details?.reason === "max_output_tokens"
+    ) {
+      stage = "model-output-truncated";
+      throw new Error(
+        `OpenAI model output was truncated at the ${TRANSPORT_RECOGNITION_MAX_TOKENS}-token generation limit`,
+      );
+    }
     stage = "model-output-validation";
     const outputText = payload.output_text ?? payload.output?.flatMap((item: any) => item.content ?? []).find((item: any) => item.type === "output_text")?.text;
     if (!outputText) throw new Error("OpenAI returned no document analysis");
@@ -403,6 +681,13 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
       ...logContext(),
       error: recognitionErrorDetails(error),
     });
+    if (stage === "model-output-truncated") {
+      res.status(502).json({
+        code: "RECOGNITION_OUTPUT_TRUNCATED",
+        error: "La reconnaissance a été interrompue avant la fin du document. Réessayez.",
+      });
+      return;
+    }
     res.status(502).json({ error: "La reconnaissance intelligente a échoué. Réessayez avec une photo plus nette." });
   }
 }
