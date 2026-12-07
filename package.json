@@ -27,6 +27,7 @@
     "migrate:candidate-interview-sections": "ts-node app/scripts/addCandidateInterviewSections.ts",
     "migrate:candidate-interview-unassigned": "ts-node app/scripts/allowUnassignedCandidateInterviews.ts",
     "migrate:candidate-photo-unassigned": "ts-node app/scripts/allowUnassignedCandidatePhotos.ts",
+    "migrate:candidate-recovery-uploads": "ts-node app/scripts/createCandidateRecoveryUploads.ts",
     "migrate:sobeys-rfq-market": "ts-node app/scripts/mergeSobeysQuebecBouchervilleRfq.ts",
     "repair:impaut-signatures": "tsx app/scripts/repairImpAutSignatures.ts",
     "backfill:foreign-income-signatures": "tsx app/scripts/backfillForeignIncomeSignatures.ts",

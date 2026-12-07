@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 
 
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -93,6 +93,23 @@ export const getSignedUrlForKey = async (
   return getSignedUrl(s3, command, { expiresIn: options.expiresIn ?? 60 * 5 });
 
 
+};
+
+export const getObjectMetadataFromS3 = async (key: string) => {
+  const bucket = process.env.AWS_BUCKET_NAME;
+
+  if (!bucket) {
+    throw new Error("AWS_BUCKET_NAME is not defined");
+  }
+
+  const response = await s3.send(
+    new HeadObjectCommand({ Bucket: bucket, Key: key }),
+  );
+
+  return {
+    contentLength: response.ContentLength ?? 0,
+    contentType: response.ContentType ?? null,
+  };
 };
 
 

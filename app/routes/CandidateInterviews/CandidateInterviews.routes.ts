@@ -4,6 +4,8 @@ import { pool } from "../../db";
 import { requireAppRole } from "../../middleware/auth";
 import {
   deleteObjectFromS3,
+  getObjectMetadataFromS3,
+  getSignedUploadUrl,
   getSignedUrlForKey,
   uploadBufferToS3,
 } from "../../services/s3.services";
@@ -70,9 +72,42 @@ const router = Router();
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_CANDIDATE_PHOTOS = 4;
+const MAX_RECOVERY_UPLOAD_BYTES = 250 * 1024 * 1024;
+const MAX_RECOVERY_UPLOAD_FILES = 5000;
 const MAX_MANUAL_CANDIDATE_NAME_LENGTH = 150;
 const MANUAL_CANDIDATE_COMMENT =
   "Candidat créé depuis une saisie manuelle sur tablette.";
+
+type RecoveryUploadRow = {
+  id: string;
+  client_upload_id: string;
+  tablet_label: string | null;
+  filename: string;
+  s3_key: string;
+  file_size: string | number;
+  file_count: number;
+  status: "pending" | "ready";
+  created_at: string;
+  uploaded_at: string | null;
+  uploaded_by: string;
+};
+
+const safeRecoveryFilename = (value: string) => {
+  const cleaned = value
+    .normalize("NFKD")
+    .replace(/[^a-zA-Z0-9._-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-.]+/, "")
+    .slice(-180);
+  return cleaned.toLocaleLowerCase().endsWith(".zip")
+    ? cleaned
+    : `${cleaned || "recrutement-vegibec"}.zip`;
+};
+
+const publicRecoveryUpload = ({ s3_key: _s3Key, ...row }: RecoveryUploadRow) => ({
+  ...row,
+  file_size: Number(row.file_size),
+});
 
 export function manualCandidateNameColumns(candidateName: string) {
   return {
@@ -434,6 +469,174 @@ router.get("/questions", async (_req, res) => {
 });
 
 router.use(requireAppRole("main", ["admin"]));
+
+router.post("/recovery-uploads/prepare", async (req, res) => {
+  if (!req.user?.id) return res.status(401).json({ error: "Non authentifié." });
+
+  const clientUploadId = typeof req.body?.client_upload_id === "string"
+    ? req.body.client_upload_id.trim()
+    : "";
+  const tabletLabel = typeof req.body?.tablet_label === "string"
+    ? req.body.tablet_label.trim()
+    : "";
+  const rawFilename = typeof req.body?.filename === "string"
+    ? req.body.filename.trim()
+    : "";
+  const fileSize = Number(req.body?.file_size);
+  const fileCount = Number(req.body?.file_count);
+
+  if (!UUID_PATTERN.test(clientUploadId)) {
+    return res.status(400).json({ error: "Identifiant de transfert invalide." });
+  }
+  if (tabletLabel.length > 100) {
+    return res.status(400).json({ error: "Le nom de la tablette est trop long." });
+  }
+  if (
+    !Number.isSafeInteger(fileSize) ||
+    fileSize <= 0 ||
+    fileSize > MAX_RECOVERY_UPLOAD_BYTES
+  ) {
+    return res.status(400).json({ error: "L’archive doit avoir une taille maximale de 250 Mo." });
+  }
+  if (
+    !Number.isSafeInteger(fileCount) ||
+    fileCount <= 0 ||
+    fileCount > MAX_RECOVERY_UPLOAD_FILES
+  ) {
+    return res.status(400).json({ error: "Le dossier contient trop de fichiers." });
+  }
+
+  const filename = safeRecoveryFilename(rawFilename);
+  const s3Key = `candidate-recovery-uploads/${clientUploadId}/${filename}`;
+
+  try {
+    const result = await pool.query<{ id: string }>(
+      `
+        INSERT INTO candidates_interviews.recovery_uploads (
+          client_upload_id, uploaded_by_user_id, tablet_label, filename,
+          s3_key, file_size, file_count, status
+        ) VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, 'pending')
+        ON CONFLICT (client_upload_id) DO UPDATE SET
+          uploaded_by_user_id = EXCLUDED.uploaded_by_user_id,
+          tablet_label = EXCLUDED.tablet_label,
+          filename = EXCLUDED.filename,
+          s3_key = EXCLUDED.s3_key,
+          file_size = EXCLUDED.file_size,
+          file_count = EXCLUDED.file_count
+        RETURNING id::text
+      `,
+      [clientUploadId, req.user.id, tabletLabel, filename, s3Key, fileSize, fileCount],
+    );
+    const uploadUrl = await getSignedUploadUrl({
+      key: s3Key,
+      contentType: "application/zip",
+      expiresIn: 60 * 60,
+    });
+    return res.status(201).json({
+      recovery_upload_id: result.rows[0].id,
+      upload_url: uploadUrl,
+    });
+  } catch (error) {
+    console.error("Unable to prepare candidate recovery upload:", error);
+    return res.status(500).json({ error: "Impossible de préparer l’envoi du dossier." });
+  }
+});
+
+router.post("/recovery-uploads/:id/complete", async (req, res) => {
+  const id = String(req.params.id ?? "");
+  if (!/^\d+$/.test(id)) {
+    return res.status(400).json({ error: "Identifiant d’archive invalide." });
+  }
+
+  try {
+    const existing = await pool.query<{
+      s3_key: string;
+      file_size: string;
+      status: "pending" | "ready";
+    }>(
+      `SELECT s3_key, file_size, status
+       FROM candidates_interviews.recovery_uploads
+       WHERE id = $1`,
+      [id],
+    );
+    const upload = existing.rows[0];
+    if (!upload) return res.status(404).json({ error: "Archive introuvable." });
+    if (upload.status === "ready") return res.json({ ready: true });
+
+    const metadata = await getObjectMetadataFromS3(upload.s3_key);
+    if (metadata.contentLength !== Number(upload.file_size)) {
+      return res.status(400).json({ error: "Le transfert du dossier est incomplet." });
+    }
+
+    await pool.query(
+      `UPDATE candidates_interviews.recovery_uploads
+       SET status = 'ready', uploaded_at = now()
+       WHERE id = $1`,
+      [id],
+    );
+    return res.json({ ready: true });
+  } catch (error) {
+    console.error("Unable to complete candidate recovery upload:", error);
+    return res.status(500).json({ error: "Impossible de confirmer l’envoi du dossier." });
+  }
+});
+
+router.get("/recovery-uploads", async (_req, res) => {
+  try {
+    const result = await pool.query<RecoveryUploadRow>(`
+      SELECT
+        recovery.id::text,
+        recovery.client_upload_id::text,
+        recovery.tablet_label,
+        recovery.filename,
+        recovery.s3_key,
+        recovery.file_size,
+        recovery.file_count,
+        recovery.status,
+        recovery.created_at::text,
+        recovery.uploaded_at::text,
+        uploader.username AS uploaded_by
+      FROM candidates_interviews.recovery_uploads recovery
+      JOIN public.users uploader ON uploader.id = recovery.uploaded_by_user_id
+      ORDER BY recovery.created_at DESC
+      LIMIT 200
+    `);
+    return res.set("Cache-Control", "no-store").json({
+      uploads: result.rows.map(publicRecoveryUpload),
+    });
+  } catch (error) {
+    console.error("Unable to list candidate recovery uploads:", error);
+    return res.status(500).json({ error: "Impossible de charger les archives reçues." });
+  }
+});
+
+router.get("/recovery-uploads/:id/download", async (req, res) => {
+  const id = String(req.params.id ?? "");
+  if (!/^\d+$/.test(id)) {
+    return res.status(400).json({ error: "Identifiant d’archive invalide." });
+  }
+
+  try {
+    const result = await pool.query<{ filename: string; s3_key: string }>(
+      `SELECT filename, s3_key
+       FROM candidates_interviews.recovery_uploads
+       WHERE id = $1 AND status = 'ready'`,
+      [id],
+    );
+    const upload = result.rows[0];
+    if (!upload) return res.status(404).json({ error: "Archive introuvable." });
+
+    const url = await getSignedUrlForKey(upload.s3_key, {
+      expiresIn: 60 * 5,
+      responseContentType: "application/zip",
+      responseContentDisposition: `attachment; filename="${upload.filename}"`,
+    });
+    return res.json({ url });
+  } catch (error) {
+    console.error("Unable to download candidate recovery upload:", error);
+    return res.status(500).json({ error: "Impossible de télécharger cette archive." });
+  }
+});
 
 router.post("/practical-tasks", async (req, res) => {
   if (!req.user?.id) {
