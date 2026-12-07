@@ -1209,10 +1209,9 @@ router.post(
             const created = await client.query<UploadCandidate>(
               `
                 INSERT INTO candidates_interviews.candidates_info (
-                  id, surname, name, comments, candidate_number, is_manual_entry
+                  surname, name, comments, candidate_number, is_manual_entry
                 )
                 VALUES (
-                  nextval('candidates_interviews.candidates_info_id_seq'),
                   $1, $2, $3, $4, true
                 )
                 RETURNING id, candidate_number, is_manual_entry
