@@ -1142,7 +1142,6 @@ router.post(
         id: number;
         candidate_number: string | null;
         is_manual_entry: boolean;
-        name_matches?: boolean;
       };
       let candidate: UploadCandidate | undefined;
 
@@ -1165,44 +1164,37 @@ router.post(
           [candidateNumber],
         );
 
-        const numberMatch = await client.query<UploadCandidate>(
+        // Match both the field number and normalized name, never the number alone.
+        const numberMatches = await client.query<UploadCandidate>(
           `
-            SELECT
-              profile.id,
-              profile.candidate_number,
-              profile.is_manual_entry,
-              lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', profile.surname, profile.name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = lower(regexp_replace(normalize($2, NFD), '[\u0300-\u036f]', '', 'g')) AS name_matches
+            SELECT profile.id, profile.candidate_number, profile.is_manual_entry
             FROM candidates_interviews.candidates_info profile
             WHERE profile.candidate_number = $1
-            LIMIT 1
+              AND lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', profile.surname, profile.name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = lower(regexp_replace(normalize($2, NFD), '[\u0300-\u036f]', '', 'g'))
+            ORDER BY profile.id
+            LIMIT 2
             FOR UPDATE OF profile
           `,
           [candidateNumber, candidateName],
         );
 
-        if (numberMatch.rows[0]) {
-          if (!numberMatch.rows[0].name_matches) {
-            console.warn("Candidate identity conflict", {
-              ...uploadLogContext,
-              existingCandidateId: numberMatch.rows[0].id,
-              nameMatches: false,
-            });
-            await client.query("ROLLBACK");
-            return rejectCandidatePhotoUpload(
-              res,
-              409,
-              "candidate_number_name_mismatch",
-              "Ce numéro est déjà attribué à un autre candidat.",
-              uploadLogContext,
-            );
-          }
-          candidate = numberMatch.rows[0];
-        } else {
+        if (numberMatches.rows.length > 1) {
+          await client.query("ROLLBACK");
+          return rejectCandidatePhotoUpload(
+            res, 409, "ambiguous_candidate_name",
+            "Plusieurs candidats portent ce nom et ce numéro.", uploadLogContext,
+          );
+        }
+        candidate = numberMatches.rows[0];
+
+        if (!candidate) {
+          // Reuse a uniquely matching unnumbered roster candidate when possible.
           const nameMatches = await client.query<UploadCandidate>(
             `
               SELECT profile.id, profile.candidate_number, profile.is_manual_entry
               FROM candidates_interviews.candidates_info profile
-              WHERE lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', profile.surname, profile.name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = lower(regexp_replace(normalize($1, NFD), '[\u0300-\u036f]', '', 'g'))
+              WHERE profile.candidate_number IS NULL
+                AND lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', profile.surname, profile.name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = lower(regexp_replace(normalize($1, NFD), '[\u0300-\u036f]', '', 'g'))
               ORDER BY profile.id
               LIMIT 2
               FOR UPDATE OF profile
@@ -1212,33 +1204,17 @@ router.post(
 
           if (nameMatches.rows.length === 1) {
             candidate = nameMatches.rows[0];
-          } else if (nameMatches.rows.length > 1) {
-            await client.query("ROLLBACK");
-            return rejectCandidatePhotoUpload(
-              res,
-              409,
-              "ambiguous_candidate_name",
-              "Plusieurs candidats portent ce nom. Sélectionnez le candidat dans la liste.",
-              uploadLogContext,
-            );
           } else {
+            // Keep uncertain identities separate for later manual reconciliation.
             const manualName = manualCandidateNameColumns(candidateName);
             const created = await client.query<UploadCandidate>(
               `
                 INSERT INTO candidates_interviews.candidates_info (
                   surname, name, comments, candidate_number, is_manual_entry
-                )
-                VALUES (
-                  $1, $2, $3, $4, true
-                )
+                ) VALUES ($1, $2, $3, $4, true)
                 RETURNING id, candidate_number, is_manual_entry
               `,
-              [
-                manualName.surname,
-                manualName.name,
-                MANUAL_CANDIDATE_COMMENT,
-                candidateNumber,
-              ],
+              [manualName.surname, manualName.name, MANUAL_CANDIDATE_COMMENT, candidateNumber],
             );
             candidate = created.rows[0];
           }
@@ -1293,34 +1269,13 @@ router.post(
         );
       }
 
-      if (assignNumber && candidate.candidate_number === null) {
-        const legacyNumber = await client.query(
-          `
-        SELECT 1
-        FROM candidates_interviews.candidates_info candidate
-        WHERE candidate.candidate_number = $1 AND candidate.id <> $2
-        LIMIT 1
-      `,
-          [candidateNumber, candidate.id],
-        );
-        if (legacyNumber.rowCount) {
-          await client.query("ROLLBACK");
-          return rejectCandidatePhotoUpload(
-            res,
-            409,
-            "candidate_number_conflict",
-            "Ce numéro est déjà attribué à un autre candidat.",
-            uploadLogContext,
-          );
-        }
+      if ((assignNumber || candidateId === null) && candidate.candidate_number === null) {
         await client.query(
-          `
-        UPDATE candidates_interviews.candidates_info
-        SET candidate_number = $1
-        WHERE id = $2
-      `,
+          `UPDATE candidates_interviews.candidates_info
+           SET candidate_number = $1 WHERE id = $2`,
           [candidateNumber, candidate.id],
         );
+        candidate.candidate_number = candidateNumber;
       }
 
       if (previous.rows.length) {
@@ -1455,6 +1410,7 @@ router.post(
     }
   },
 );
+
 
 
 type CompletedInterviewRow = {
