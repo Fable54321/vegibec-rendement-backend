@@ -1168,7 +1168,7 @@ router.post(
               profile.id,
               profile.candidate_number,
               profile.is_manual_entry,
-              lower(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g')) = lower($2) AS name_matches
+              lower(btrim(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g'))) = lower($2) AS name_matches
             FROM candidates_interviews.candidates_info profile
             WHERE profile.candidate_number = $1
             LIMIT 1
@@ -1194,7 +1194,7 @@ router.post(
             `
               SELECT profile.id, profile.candidate_number, profile.is_manual_entry
               FROM candidates_interviews.candidates_info profile
-              WHERE lower(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g')) = lower($1)
+              WHERE lower(btrim(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g'))) = lower($1)
               ORDER BY profile.id
               LIMIT 2
               FOR UPDATE OF profile
@@ -1934,23 +1934,47 @@ router.post("/", async (req, res) => {
       return res.status(200).json({ interview: existingInterview });
     }
 
-    const rosterMatch = isCandidateId(candidateId)
-      ? await client.query<{ id: number; first_name: string; last_name: string }>(
+    type InterviewCandidate = {
+      id: number;
+      first_name: string;
+      last_name: string;
+    };
+    let rosterMatch;
+    if (isCandidateId(candidateId)) {
+      rosterMatch = await client.query<InterviewCandidate>(
           `SELECT id, surname AS first_name, name AS last_name
            FROM candidates_interviews.candidates_info
            WHERE id = $1 AND NOT is_blacklisted
            FOR KEY SHARE`,
           [candidateId],
-        )
-      : await client.query<{ id: number; first_name: string; last_name: string }>(
+        );
+    } else {
+      const submittedName = `${firstName} ${lastName}`.trim().replace(/\s+/g, " ");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+        [submittedName.toLocaleLowerCase()],
+      );
+      rosterMatch = await client.query<InterviewCandidate>(
           `SELECT id, surname AS first_name, name AS last_name
            FROM candidates_interviews.candidates_info
-           WHERE lower(btrim(surname)) = lower($1) AND lower(btrim(name)) = lower($2)
+           WHERE lower(btrim(regexp_replace(btrim(surname) || ' ' || btrim(name), '\\s+', ' ', 'g'))) = lower($1)
              AND NOT is_blacklisted
+           ORDER BY id
            LIMIT 2
            FOR KEY SHARE`,
-          [firstName, lastName],
+          [submittedName],
         );
+      if (rosterMatch.rows.length === 0) {
+        rosterMatch = await client.query<InterviewCandidate>(
+          `INSERT INTO candidates_interviews.candidates_info (
+             surname, name, comments, is_manual_entry
+           )
+           VALUES ($1, $2, $3, true)
+           RETURNING id, surname AS first_name, name AS last_name`,
+          [firstName, lastName, MANUAL_CANDIDATE_COMMENT],
+        );
+      }
+    }
     if (rosterMatch.rows.length !== 1) {
       await client.query("ROLLBACK");
       return res
