@@ -21,6 +21,7 @@
     "migrate:candidate-notes-photos": "ts-node app/scripts/addCandidateNotesAndPictureLinks.ts",
     "migrate:candidate-photo-numbers": "ts-node app/scripts/addCandidatePhotoNumbers.ts",
     "migrate:candidate-photo-additions": "ts-node app/scripts/addAdditionalCandidatePhotos.ts",
+    "migrate:candidate-manual-entries": "ts-node app/scripts/addManualCandidateEntries.ts",
     "migrate:candidate-interview-candidate-ids": "ts-node app/scripts/removeCandidateNumberFromInterviews.ts",
     "migrate:candidate-interview-decisions": "ts-node app/scripts/addCandidateInterviewDecisions.ts",
     "migrate:candidate-interview-sections": "ts-node app/scripts/addCandidateInterviewSections.ts",

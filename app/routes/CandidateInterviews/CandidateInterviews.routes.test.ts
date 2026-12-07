@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  manualCandidateNameColumns,
   normalizePracticalTaskDescription,
   normalizeLegacyPracticalAnswers,
   parseSubmittedAnswers,
@@ -8,6 +9,13 @@ import {
 } from "./CandidateInterviews.routes";
 
 const taskId = "7ea27756-08b7-4d13-9e12-26354a69c99c";
+
+test("preserves a manually entered full name without guessing its parts", () => {
+  assert.deepEqual(manualCandidateNameColumns("María José López García"), {
+    surname: "María José López García",
+    name: "",
+  });
+});
 
 test("parses mixed question and practical-task answers", () => {
   const result = parseSubmittedAnswers(

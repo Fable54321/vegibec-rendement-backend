@@ -70,6 +70,47 @@ const router = Router();
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_CANDIDATE_PHOTOS = 4;
+const MAX_MANUAL_CANDIDATE_NAME_LENGTH = 150;
+const MANUAL_CANDIDATE_COMMENT =
+  "Candidat créé depuis une saisie manuelle sur tablette.";
+
+export function manualCandidateNameColumns(candidateName: string) {
+  return {
+    // The tablet has one full-name field. Keeping it intact avoids guessing where
+    // multi-part given names and family names should be split; it can be reviewed
+    // later because the row is explicitly marked as a manual entry.
+    surname: candidateName,
+    name: "",
+  };
+}
+
+type CandidatePhotoUploadLogContext = {
+  userId?: number | null;
+  path?: string;
+  candidateNumber?: string | null;
+  candidateNumberLength?: number;
+  clientSubmissionId?: string | null;
+  clientSubmissionIdPresent?: boolean;
+  candidateId?: number | null;
+  candidateIdProvided?: boolean;
+  photoCount?: number;
+};
+
+function rejectCandidatePhotoUpload(
+  res: Response,
+  status: number,
+  reason: string,
+  message: string,
+  context: CandidatePhotoUploadLogContext,
+) {
+  console.warn("Candidate photo upload rejected", {
+    event: "candidate_photo_upload_rejected",
+    status,
+    reason,
+    ...context,
+  });
+  return res.status(status).json({ error: message });
+}
 
 const candidatePhotoUpload = multer({
   storage: multer.memoryStorage(),
@@ -102,7 +143,19 @@ const receiveCandidatePhotos = (
             : error instanceof Error
               ? error.message
               : "Les photos sont invalides.";
-      return res.status(400).json({ error: message });
+      return rejectCandidatePhotoUpload(
+        res,
+        400,
+        error instanceof multer.MulterError
+          ? `multipart_${error.code.toLocaleLowerCase()}`
+          : "invalid_multipart_photo_upload",
+        message,
+        {
+          userId: req.user?.id ?? null,
+          path: req.path,
+          photoCount: Array.isArray(req.files) ? req.files.length : 0,
+        },
+      );
     },
   );
 };
@@ -484,10 +537,10 @@ const candidateProfileColumns = `
   profile.id, profile.name, profile.surname, comments, birth_date::text AS birth_date, age,
   residence_state, residence_city, interview_location, phone_number_1,
   phone_number_2, civil_status, recommended_by_user_id, relation_with_adviser,
-  has_passport, has_driving_license, driving_license_class
+  has_passport, has_driving_license, driving_license_class, numbers.is_manual_entry
 `;
 const candidatePickerColumns =
-  "profile.id, name, surname, phone_number_1, phone_number_2";
+  "profile.id, name, surname, phone_number_1, phone_number_2, numbers.is_manual_entry";
 
 const legacyPhotoInterview = (candidateId: string) => `
   SELECT interview.id, interview.picture_id
@@ -504,7 +557,8 @@ const legacyPhotoInterview = (candidateId: string) => `
 const candidateRosterView = `
   FROM candidates_interviews.candidates_info_view profile
   JOIN (
-    SELECT id, candidate_number, is_blacklisted FROM candidates_interviews.candidates_info
+    SELECT id, candidate_number, is_blacklisted, is_manual_entry
+    FROM candidates_interviews.candidates_info
   ) numbers ON numbers.id = profile.id
   LEFT JOIN LATERAL (
     SELECT picture.s3_key
@@ -787,6 +841,7 @@ router.get("/candidates", async (req, res) => {
       candidate_number: string;
       first_name: string | null;
       last_name: string | null;
+      is_manual_entry: boolean;
       note: string;
       photo_keys: string[];
     }>(
@@ -803,7 +858,8 @@ router.get("/candidates", async (req, res) => {
             interview.picture_id,
             profile.surname AS first_name,
             profile.name AS last_name,
-            profile.candidate_number
+            profile.candidate_number,
+            profile.is_manual_entry
           FROM candidates_interviews.candidates_info profile
           LEFT JOIN latest_interviews interview ON interview.candidate_id = profile.id
           WHERE NOT profile.is_blacklisted
@@ -980,7 +1036,13 @@ router.post(
   receiveCandidatePhotos,
   async (req, res) => {
     if (!req.user?.id) {
-      return res.status(401).json({ error: "Utilisateur non authentifié." });
+      return rejectCandidatePhotoUpload(
+        res,
+        401,
+        "unauthenticated",
+        "Utilisateur non authentifié.",
+        { userId: null, path: req.path },
+      );
     }
 
     const candidateNumber =
@@ -1005,59 +1067,177 @@ router.post(
         ? Number(rawCandidateId)
         : null;
     const files = req.files as Express.Multer.File[] | undefined;
+    const uploadLogContext: CandidatePhotoUploadLogContext = {
+      userId: req.user.id,
+      path: req.path,
+      candidateNumber:
+        candidateNumber && candidateNumber.length <= 20 ? candidateNumber : null,
+      candidateNumberLength: candidateNumber.length,
+      clientSubmissionId: UUID_PATTERN.test(clientSubmissionId)
+        ? clientSubmissionId
+        : null,
+      clientSubmissionIdPresent: Boolean(clientSubmissionId),
+      candidateId: isCandidateId(candidateId) ? candidateId : null,
+      candidateIdProvided: rawCandidateId !== undefined,
+      photoCount: files?.length ?? 0,
+    };
 
     if (rawCandidateId !== undefined && !isCandidateId(candidateId)) {
-      return res
-        .status(400)
-        .json({ error: "Identifiant du candidat invalide." });
+      return rejectCandidatePhotoUpload(
+        res,
+        400,
+        "invalid_candidate_id",
+        "Identifiant du candidat invalide.",
+        uploadLogContext,
+      );
     }
     if (!candidateNumber || candidateNumber.length > 20) {
-      return res
-        .status(400)
-        .json({ error: "Le numéro du candidat est invalide." });
+      return rejectCandidatePhotoUpload(
+        res,
+        400,
+        "invalid_candidate_number",
+        "Le numéro du candidat est invalide.",
+        uploadLogContext,
+      );
     }
     if (!UUID_PATTERN.test(clientSubmissionId)) {
-      return res
-        .status(400)
-        .json({ error: "L’identifiant de soumission est invalide." });
+      return rejectCandidatePhotoUpload(
+        res,
+        400,
+        "invalid_client_submission_id",
+        "L’identifiant de soumission est invalide.",
+        uploadLogContext,
+      );
     }
     if (!files?.length || files.length > MAX_CANDIDATE_PHOTOS) {
-      return res
-        .status(400)
-        .json({ error: "Ajoutez entre une et quatre photos." });
+      return rejectCandidatePhotoUpload(
+        res,
+        400,
+        "invalid_photo_count",
+        "Ajoutez entre une et quatre photos.",
+        uploadLogContext,
+      );
+    }
+    if (
+      candidateId === null &&
+      (!candidateName || candidateName.length > MAX_MANUAL_CANDIDATE_NAME_LENGTH)
+    ) {
+      return rejectCandidatePhotoUpload(
+        res,
+        400,
+        "invalid_manual_candidate_name",
+        "Le nom du candidat est invalide.",
+        uploadLogContext,
+      );
     }
 
     const client = await pool.connect();
 
     try {
       await client.query("BEGIN");
-      const rosterMatch = await client.query<{
+      type UploadCandidate = {
         id: number;
         candidate_number: string | null;
-      }>(
-        `
-      SELECT profile.id, profile.candidate_number
-      FROM candidates_interviews.candidates_info profile
-      WHERE ($1::integer IS NOT NULL AND profile.id = $1)
-        OR ($1::integer IS NULL AND (
-          ($2 <> '' AND lower(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g')) = lower($2))
-          OR ($2 = '' AND profile.candidate_number = $3)
-        ))
-      ORDER BY profile.id
-      LIMIT 2
-      FOR UPDATE OF profile
-    `,
-        [candidateId, candidateName, candidateNumber],
-      );
-      const candidate = rosterMatch.rows[0];
-      if (rosterMatch.rows.length !== 1) {
+        is_manual_entry: boolean;
+        name_matches?: boolean;
+      };
+      let candidate: UploadCandidate | undefined;
+
+      if (candidateId !== null) {
+        const rosterMatch = await client.query<UploadCandidate>(
+          `
+            SELECT profile.id, profile.candidate_number, profile.is_manual_entry
+            FROM candidates_interviews.candidates_info profile
+            WHERE profile.id = $1
+            FOR UPDATE OF profile
+          `,
+          [candidateId],
+        );
+        candidate = rosterMatch.rows[0];
+      } else {
+        // Serialise submissions for the same manually assigned number. This lets
+        // a retry observe a provisional candidate created by the first request.
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+          [candidateNumber],
+        );
+
+        const numberMatch = await client.query<UploadCandidate>(
+          `
+            SELECT
+              profile.id,
+              profile.candidate_number,
+              profile.is_manual_entry,
+              lower(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g')) = lower($2) AS name_matches
+            FROM candidates_interviews.candidates_info profile
+            WHERE profile.candidate_number = $1
+            LIMIT 1
+            FOR UPDATE OF profile
+          `,
+          [candidateNumber, candidateName],
+        );
+
+        if (numberMatch.rows[0]) {
+          if (!numberMatch.rows[0].name_matches) {
+            await client.query("ROLLBACK");
+            return rejectCandidatePhotoUpload(
+              res,
+              409,
+              "candidate_number_name_mismatch",
+              "Ce numéro est déjà attribué à un autre candidat.",
+              uploadLogContext,
+            );
+          }
+          candidate = numberMatch.rows[0];
+        } else {
+          const nameMatches = await client.query<UploadCandidate>(
+            `
+              SELECT profile.id, profile.candidate_number, profile.is_manual_entry
+              FROM candidates_interviews.candidates_info profile
+              WHERE lower(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g')) = lower($1)
+              ORDER BY profile.id
+              LIMIT 2
+              FOR UPDATE OF profile
+            `,
+            [candidateName],
+          );
+
+          if (nameMatches.rows.length === 1) {
+            candidate = nameMatches.rows[0];
+          } else {
+            const manualName = manualCandidateNameColumns(candidateName);
+            const created = await client.query<UploadCandidate>(
+              `
+                INSERT INTO candidates_interviews.candidates_info (
+                  id, surname, name, comments, candidate_number, is_manual_entry
+                )
+                VALUES (
+                  nextval('candidates_interviews.candidates_info_id_seq'),
+                  $1, $2, $3, $4, true
+                )
+                RETURNING id, candidate_number, is_manual_entry
+              `,
+              [
+                manualName.surname,
+                manualName.name,
+                MANUAL_CANDIDATE_COMMENT,
+                candidateNumber,
+              ],
+            );
+            candidate = created.rows[0];
+          }
+        }
+      }
+
+      if (!candidate) {
         await client.query("ROLLBACK");
-        return res
-          .status(422)
-          .json({
-            error:
-              "Candidat introuvable ou ambigu. Sélectionnez le candidat dans la liste.",
-          });
+        return rejectCandidatePhotoUpload(
+          res,
+          422,
+          "candidate_not_found",
+          "Candidat introuvable ou ambigu. Sélectionnez le candidat dans la liste.",
+          uploadLogContext,
+        );
       }
 
       if (
@@ -1066,9 +1246,13 @@ router.post(
         candidate.candidate_number !== candidateNumber
       ) {
         await client.query("ROLLBACK");
-        return res
-          .status(409)
-          .json({ error: "Un autre numéro est déjà attribué à ce candidat." });
+        return rejectCandidatePhotoUpload(
+          res,
+          409,
+          "candidate_already_has_another_number",
+          "Un autre numéro est déjà attribué à ce candidat.",
+          uploadLogContext,
+        );
       }
 
       const previous = await client.query<{ id: number; candidate_id: number }>(
@@ -1084,11 +1268,13 @@ router.post(
         previous.rows.some((picture) => picture.candidate_id !== candidate.id)
       ) {
         await client.query("ROLLBACK");
-        return res
-          .status(409)
-          .json({
-            error: "Ce lot de photos appartient déjà à un autre candidat.",
-          });
+        return rejectCandidatePhotoUpload(
+          res,
+          409,
+          "submission_belongs_to_another_candidate",
+          "Ce lot de photos appartient déjà à un autre candidat.",
+          uploadLogContext,
+        );
       }
 
       if (assignNumber && candidate.candidate_number === null) {
@@ -1103,11 +1289,13 @@ router.post(
         );
         if (legacyNumber.rowCount) {
           await client.query("ROLLBACK");
-          return res
-            .status(409)
-            .json({
-              error: "Ce numéro est déjà attribué à un autre candidat.",
-            });
+          return rejectCandidatePhotoUpload(
+            res,
+            409,
+            "candidate_number_conflict",
+            "Ce numéro est déjà attribué à un autre candidat.",
+            uploadLogContext,
+          );
         }
         await client.query(
           `
@@ -1127,6 +1315,7 @@ router.post(
           candidate_number: assignNumber
             ? candidateNumber
             : candidate.candidate_number,
+          is_manual_entry: candidate.is_manual_entry,
           primary_picture_id: pictureIds[0],
           picture_ids: pictureIds,
         });
@@ -1204,6 +1393,7 @@ router.post(
         candidate_number: assignNumber
           ? candidateNumber
           : candidate.candidate_number,
+        is_manual_entry: candidate.is_manual_entry,
         primary_picture_id: pictureIds[0],
         picture_ids: pictureIds,
       });
@@ -1215,21 +1405,32 @@ router.post(
         constraint?: string;
       };
       if (conflict?.code === "23505" && conflict.table === "candidates_info") {
-        return res
-          .status(409)
-          .json({ error: "Ce numéro est déjà attribué à un autre candidat." });
+        return rejectCandidatePhotoUpload(
+          res,
+          409,
+          "candidate_number_unique_conflict",
+          "Ce numéro est déjà attribué à un autre candidat.",
+          uploadLogContext,
+        );
       }
       if (
         conflict?.code === "23505" &&
         conflict.constraint === "candidate_pictures_submission_order_key"
       ) {
-        return res
-          .status(409)
-          .json({
-            error: "Ce lot de photos appartient déjà à un autre candidat.",
-          });
+        return rejectCandidatePhotoUpload(
+          res,
+          409,
+          "submission_order_unique_conflict",
+          "Ce lot de photos appartient déjà à un autre candidat.",
+          uploadLogContext,
+        );
       }
-      console.error("Error uploading candidate pictures:", error);
+      console.error("Candidate photo upload failed", {
+        event: "candidate_photo_upload_failed",
+        status: 500,
+        ...uploadLogContext,
+        error,
+      });
       return res
         .status(500)
         .json({ error: "Impossible d’enregistrer les photos du candidat." });
