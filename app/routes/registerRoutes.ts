@@ -23,7 +23,9 @@ import otherCostsEntryRoute from "./otherCostsEntry";
 import pictureTransferRoute from "./PictureTransfer/PictureTransfer";
 import qualityPicturesRoute from "./PictureTransfer/QualityPictures";
 import buyingRoute from "./Portal/BuyingRoute";
-import fileTransferRoute from "./Portal/FileTransfer";
+import fileTransferRoute, {
+  shortFileTransferRouter,
+} from "./Portal/FileTransfer";
 
 import foreignWorkersRoute from "./Portal/ForeignWorkers";
 import workersNotesRoute from "./Portal/WorkerNotes";
@@ -133,6 +135,7 @@ function registerPublicRoutes(app: Express): void {
   app.use("/auth", authRoute);
   app.use("/time-off", publicTimeOffRouter);
   app.use("/file-transfer", fileTransferRoute);
+  app.use("/t", shortFileTransferRouter);
 }
 
 function registerProtectedRoutes(app: Express): void {
