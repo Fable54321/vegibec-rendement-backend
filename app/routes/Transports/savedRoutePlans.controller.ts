@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import type { Request, Response } from "express";
 
 import { pool } from "../../db";
-import { findDuplicateTransportVoyageNumbers } from "./transportVoyageNumber";
+import { findDuplicateTransportSalesOrderNumbers } from "./transportSalesOrderNumber";
 
 let tablePromise: Promise<void> | null = null;
 
@@ -95,12 +95,12 @@ export async function createSavedRoutePlan(req: Request, res: Response): Promise
       res.status(400).json({ error: "A name, delivery date, routes and items are required" });
       return;
     }
-    const duplicateVoyageNumbers = findDuplicateTransportVoyageNumbers(items);
-    if (duplicateVoyageNumbers.length > 0) {
+    const duplicateSalesOrderNumbers = findDuplicateTransportSalesOrderNumbers(items);
+    if (duplicateSalesOrderNumbers.length > 0) {
       res.status(409).json({
-        error: `El viaje ${duplicateVoyageNumbers[0]} aparece más de una vez en este plan.`,
-        code: "DUPLICATE_VOYAGE_NUMBER",
-        voyageNumber: duplicateVoyageNumbers[0],
+        error: `El pedido ${duplicateSalesOrderNumbers[0]} aparece más de una vez en este plan.`,
+        code: "DUPLICATE_SALES_ORDER_NUMBER",
+        salesOrderNumber: duplicateSalesOrderNumbers[0],
       });
       return;
     }
@@ -141,12 +141,12 @@ export async function updateSavedRoutePlan(req: Request, res: Response): Promise
       return;
     }
     if (Array.isArray(items)) {
-      const duplicateVoyageNumbers = findDuplicateTransportVoyageNumbers(items);
-      if (duplicateVoyageNumbers.length > 0) {
+      const duplicateSalesOrderNumbers = findDuplicateTransportSalesOrderNumbers(items);
+      if (duplicateSalesOrderNumbers.length > 0) {
         res.status(409).json({
-          error: `El viaje ${duplicateVoyageNumbers[0]} aparece más de una vez en este plan.`,
-          code: "DUPLICATE_VOYAGE_NUMBER",
-          voyageNumber: duplicateVoyageNumbers[0],
+          error: `El pedido ${duplicateSalesOrderNumbers[0]} aparece más de una vez en este plan.`,
+          code: "DUPLICATE_SALES_ORDER_NUMBER",
+          salesOrderNumber: duplicateSalesOrderNumbers[0],
         });
         return;
       }

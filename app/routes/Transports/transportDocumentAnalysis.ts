@@ -1,8 +1,3 @@
-import {
-  extractTransportVoyageNumber,
-  normalizeTransportVoyageNumber,
-} from "./transportVoyageNumber";
-
 type RecognizedTransportProduct = {
   code: string | null;
   lotNumber: string | null;
@@ -23,7 +18,6 @@ export type NormalizedTransportDocumentAnalysis = {
   postalCode: string | null;
   customerPo: string | null;
   salesOrderNumber: string | null;
-  voyageNumber: string | null;
   loadedDate: unknown;
   pallets: number | null;
   totalWeight: number | null;
@@ -102,10 +96,6 @@ export function normalizeTransportDocumentAnalysis(
     textOrNull(parsed?.clientNumber) ??
     clientName?.match(/^\s*(\d+)\s*-/)?.[1] ??
     null;
-  const voyageNumber =
-    normalizeTransportVoyageNumber(parsed?.voyageNumber) ??
-    extractTransportVoyageNumber(rawText);
-
   return {
     clientName,
     clientNumber,
@@ -115,7 +105,6 @@ export function normalizeTransportDocumentAnalysis(
     postalCode: textOrNull(parsed?.postalCode),
     customerPo: textOrNull(parsed?.customerPo),
     salesOrderNumber: textOrNull(parsed?.salesOrderNumber),
-    voyageNumber,
     loadedDate: parsed?.loadedDate ?? null,
     pallets: integerOrNull(parsed?.pallets),
     totalWeight: parseTransportDecimal(parsed?.totalWeight),
