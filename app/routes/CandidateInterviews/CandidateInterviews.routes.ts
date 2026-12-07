@@ -1482,6 +1482,10 @@ type CompletedInterviewRow = {
   section_codes?: string[];
 };
 
+type IncompleteInterviewRow = Omit<CompletedInterviewRow, "candidate_id"> & {
+  candidate_id: number | null;
+};
+
 const completedInterviewSelect = `
   SELECT
     interview.id,
@@ -1603,10 +1607,112 @@ export const completedInterviewGroupsSelect = (where = "") => `
   ORDER BY completed_at DESC NULLS LAST, complete.latest_interview_id DESC
 `;
 
+export const incompleteInterviewGroupsSelect = `
+  WITH required_sections AS (
+    SELECT section.id, section.code, section.display_order
+    FROM candidates_interviews.sections section
+    WHERE section.is_active = TRUE
+      AND (
+        EXISTS (
+          SELECT 1 FROM candidates_interviews.questions question
+          WHERE question.section_id = section.id AND question.is_active = TRUE
+        )
+        OR EXISTS (
+          SELECT 1 FROM candidates_interviews.practical_tasks task
+          WHERE task.section_id = section.id AND task.is_active = TRUE
+        )
+      )
+  ), interview_coverage AS (
+    SELECT DISTINCT
+      interview.id AS interview_id,
+      interview.candidate_id,
+      CASE
+        WHEN interview.candidate_id IS NOT NULL
+          THEN 'candidate:' || interview.candidate_id::text
+        ELSE 'unassigned:' || lower(concat_ws('|',
+          btrim(interview.first_name),
+          btrim(interview.last_name),
+          regexp_replace(COALESCE(interview.phone_number_1, ''), '\\D', '', 'g')
+        ))
+      END AS interview_group,
+      covered.section_code
+    FROM candidates_interviews.candidates_interviews interview
+    CROSS JOIN LATERAL (
+      SELECT interview.section_code AS section_code
+      WHERE interview.section_code IS NOT NULL
+      UNION
+      SELECT section.code
+      FROM candidates_interviews.answers answer
+      LEFT JOIN candidates_interviews.questions question ON question.id = answer.question_id
+      LEFT JOIN candidates_interviews.practical_tasks task ON task.id = answer.practical_task_id
+      JOIN candidates_interviews.sections section
+        ON section.id = COALESCE(question.section_id, task.section_id)
+      WHERE answer.interview_id = interview.id
+    ) covered
+    JOIN required_sections required ON required.code = covered.section_code
+  ), latest_sections AS (
+    SELECT DISTINCT ON (coverage.interview_group, coverage.section_code)
+      coverage.interview_group,
+      coverage.candidate_id,
+      coverage.section_code,
+      coverage.interview_id
+    FROM interview_coverage coverage
+    ORDER BY coverage.interview_group, coverage.section_code, coverage.interview_id DESC
+  ), incomplete_groups AS (
+    SELECT
+      latest.interview_group,
+      max(latest.candidate_id) AS candidate_id,
+      max(latest.interview_id) AS latest_interview_id,
+      array_agg(latest.interview_id) AS interview_ids,
+      array_agg(latest.section_code ORDER BY required.display_order) AS section_codes
+    FROM latest_sections latest
+    JOIN required_sections required ON required.code = latest.section_code
+    GROUP BY latest.interview_group
+    HAVING max(latest.candidate_id) IS NULL
+      OR count(DISTINCT latest.section_code) < (SELECT count(*) FROM required_sections)
+  )
+  SELECT
+    'incomplete-' || incomplete.latest_interview_id::text AS id,
+    incomplete.candidate_id,
+    candidate.candidate_number,
+    COALESCE(candidate.surname, representative.first_name) AS first_name,
+    COALESCE(candidate.name, representative.last_name) AS last_name,
+    COALESCE(candidate.is_blacklisted, FALSE) AS is_blacklisted,
+    candidate.is_taken,
+    candidate.not_taken_comment,
+    candidate.decision_updated_at::text AS decision_updated_at,
+    representative.general_information_comment,
+    (
+      SELECT max(answer.updated_at)::text
+      FROM candidates_interviews.answers answer
+      WHERE answer.interview_id = ANY(incomplete.interview_ids)
+    ) AS completed_at,
+    COALESCE(face_photo.s3_key, legacy_picture.s3_key) AS face_photo_key,
+    incomplete.section_codes
+  FROM incomplete_groups incomplete
+  JOIN candidates_interviews.candidates_interviews representative
+    ON representative.id = incomplete.latest_interview_id
+  LEFT JOIN candidates_interviews.candidates_info candidate
+    ON candidate.id = incomplete.candidate_id
+  LEFT JOIN LATERAL (
+    SELECT picture.s3_key
+    FROM candidates_interviews.candidate_pictures picture
+    WHERE picture.candidate_id = incomplete.candidate_id
+      AND picture.display_order = 1
+      AND NOT picture.is_additional
+    ORDER BY picture.id DESC
+    LIMIT 1
+  ) face_photo ON TRUE
+  LEFT JOIN candidates_interviews.candidate_pictures legacy_picture
+    ON legacy_picture.id = representative.picture_id
+  WHERE NOT COALESCE(candidate.is_blacklisted, FALSE)
+  ORDER BY completed_at DESC NULLS LAST, incomplete.latest_interview_id DESC
+`;
+
 async function publicCompletedInterview({
   face_photo_key,
   ...interview
-}: CompletedInterviewRow) {
+}: CompletedInterviewRow | IncompleteInterviewRow) {
   return {
     ...interview,
     first_photo_url: face_photo_key
@@ -1629,6 +1735,23 @@ router.get("/", async (_req, res) => {
     return res
       .status(500)
       .json({ error: "Impossible de charger les entrevues termin\u00e9es." });
+  }
+});
+
+router.get("/incomplete", async (_req, res) => {
+  try {
+    const result = await pool.query<IncompleteInterviewRow>(
+      incompleteInterviewGroupsSelect,
+    );
+    const interviews = await Promise.all(
+      result.rows.map(publicCompletedInterview),
+    );
+    return res.set("Cache-Control", "no-store").json({ interviews });
+  } catch (error) {
+    console.error("Error loading incomplete candidate interviews:", error);
+    return res
+      .status(500)
+      .json({ error: "Impossible de charger les entrevues incomplètes." });
   }
 });
 
