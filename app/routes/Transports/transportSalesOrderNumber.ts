@@ -1,5 +1,5 @@
 const SALES_ORDER_LABEL_PATTERN =
-  /\bN(?:O|0|°|º)\.?\s*(?:BON\s+DE\s+COMMANDE(?:\s+DE\s+VENTE)?|DE\s+COMMANDE)\b\s*[:#-]?\s*([A-Z0-9][A-Z0-9./-]{0,99})/i;
+  /\bN(?:O|0|\u00B0|\u00BA)\.?\s*BON\s+DE\s+COMMANDE\s+DE\s+VENTE\b\s*[:#-]?\s*([A-Z0-9][A-Z0-9./-]{0,99})/i;
 
 export function normalizeTransportSalesOrderNumber(value: unknown): string | null {
   if (typeof value !== "string" && typeof value !== "number") return null;

@@ -129,12 +129,11 @@ test("uses a forced transport-document tool for Nemotron output", async (t) => {
                 province: "QC",
                 postalCode: "H0H 0H0",
                 customerPo: null,
-                salesOrderNumber: null,
-                voyageNumber: "14066",
+                salesOrderNumber: "214236",
                 loadedDate: "2026-12-07",
                 pallets: 1,
                 totalWeight: 100,
-                rawText: "No Voyage 14066",
+                rawText: "No bon de commande de vente 214236",
                 products: [],
               }),
             },
@@ -180,7 +179,7 @@ test("uses a forced transport-document tool for Nemotron output", async (t) => {
     "submit_transport_document",
   );
   assert.equal(responseBody.clientName, "Test Client");
-  assert.equal(responseBody.voyageNumber, "14066");
+  assert.equal(responseBody.salesOrderNumber, "214236");
   assert.equal(responseBody.recognitionProvider, "openrouter");
 });
 
