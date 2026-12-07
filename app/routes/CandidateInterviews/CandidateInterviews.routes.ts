@@ -1091,7 +1091,10 @@ router.post(
         uploadLogContext,
       );
     }
-    if (!candidateNumber || candidateNumber.length > 20) {
+    if (
+      candidateNumber.length > 20 ||
+      (!candidateNumber && (candidateId === null || assignNumber))
+    ) {
       return rejectCandidatePhotoUpload(
         res,
         400,
@@ -1168,7 +1171,7 @@ router.post(
               profile.id,
               profile.candidate_number,
               profile.is_manual_entry,
-              lower(btrim(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g'))) = lower($2) AS name_matches
+              lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', profile.surname, profile.name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = lower(regexp_replace(normalize($2, NFD), '[\u0300-\u036f]', '', 'g')) AS name_matches
             FROM candidates_interviews.candidates_info profile
             WHERE profile.candidate_number = $1
             LIMIT 1
@@ -1179,6 +1182,11 @@ router.post(
 
         if (numberMatch.rows[0]) {
           if (!numberMatch.rows[0].name_matches) {
+            console.warn("Candidate identity conflict", {
+              ...uploadLogContext,
+              existingCandidateId: numberMatch.rows[0].id,
+              nameMatches: false,
+            });
             await client.query("ROLLBACK");
             return rejectCandidatePhotoUpload(
               res,
@@ -1194,7 +1202,7 @@ router.post(
             `
               SELECT profile.id, profile.candidate_number, profile.is_manual_entry
               FROM candidates_interviews.candidates_info profile
-              WHERE lower(btrim(regexp_replace(btrim(profile.surname) || ' ' || btrim(profile.name), '\\s+', ' ', 'g'))) = lower($1)
+              WHERE lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', profile.surname, profile.name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = lower(regexp_replace(normalize($1, NFD), '[\u0300-\u036f]', '', 'g'))
               ORDER BY profile.id
               LIMIT 2
               FOR UPDATE OF profile
@@ -1204,6 +1212,15 @@ router.post(
 
           if (nameMatches.rows.length === 1) {
             candidate = nameMatches.rows[0];
+          } else if (nameMatches.rows.length > 1) {
+            await client.query("ROLLBACK");
+            return rejectCandidatePhotoUpload(
+              res,
+              409,
+              "ambiguous_candidate_name",
+              "Plusieurs candidats portent ce nom. Sélectionnez le candidat dans la liste.",
+              uploadLogContext,
+            );
           } else {
             const manualName = manualCandidateNameColumns(candidateName);
             const created = await client.query<UploadCandidate>(
@@ -1438,6 +1455,7 @@ router.post(
     }
   },
 );
+
 
 type CompletedInterviewRow = {
   id: number | string;
