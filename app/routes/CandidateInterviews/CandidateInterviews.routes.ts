@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response, Router } from "express";
+import { createHash } from "node:crypto";
 import multer from "multer";
 import { pool } from "../../db";
 import { requireAppRole } from "../../middleware/auth";
@@ -145,6 +146,33 @@ function rejectCandidatePhotoUpload(
     ...context,
   });
   return res.status(status).json({ error: message });
+}
+
+export function conflictingCandidatePhotoSubmissionId(input: {
+  clientSubmissionId: string;
+  candidateId: number | null;
+  candidateNumber: string;
+  candidateName: string;
+  files: Array<{ mimetype: string; buffer: Buffer }>;
+}) {
+  const digest = createHash("sha256")
+    .update(input.clientSubmissionId)
+    .update("\0")
+    .update(input.candidateId === null ? "" : String(input.candidateId))
+    .update("\0")
+    .update(input.candidateNumber)
+    .update("\0")
+    .update(input.candidateName);
+
+  for (const file of input.files) {
+    digest.update("\0").update(file.mimetype).update("\0").update(file.buffer);
+  }
+
+  const bytes = digest.digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 const candidatePhotoUpload = multer({
@@ -1469,7 +1497,8 @@ router.post(
         }
       }
 
-      const previous = await client.query<{
+      let storageSubmissionId = clientSubmissionId;
+      let previous = await client.query<{
         id: number;
         candidate_id: number | null;
         assignment_issue: string | null;
@@ -1482,21 +1511,39 @@ router.post(
     `,
         [clientSubmissionId],
       );
-      if (
+      const submissionBelongsToAnotherCandidate =
         resolvedCandidateId !== null &&
         previous.rows.some(
           (picture) =>
             picture.candidate_id !== null &&
             picture.candidate_id !== resolvedCandidateId,
-        )
-      ) {
-        await client.query("ROLLBACK");
-        return rejectCandidatePhotoUpload(
-          res,
-          409,
-          "submission_belongs_to_another_candidate",
-          "Ce lot de photos appartient déjà à un autre candidat.",
-          uploadLogContext,
+        );
+      if (submissionBelongsToAnotherCandidate) {
+        // Preserve the incoming payload without changing or overwriting the batch
+        // that already owns this client submission ID. The derived ID includes the
+        // submitted identity and file bytes, so an exact retry finds the same
+        // quarantine batch while a genuinely different payload remains distinct.
+        resolvedCandidateId = null;
+        assignmentIssue = "submission_belongs_to_another_candidate";
+        storageSubmissionId = conflictingCandidatePhotoSubmissionId({
+          clientSubmissionId,
+          candidateId,
+          candidateNumber,
+          candidateName,
+          files,
+        });
+        previous = await client.query<{
+          id: number;
+          candidate_id: number | null;
+          assignment_issue: string | null;
+        }>(
+          `
+            SELECT id, candidate_id, assignment_issue
+            FROM candidates_interviews.candidate_pictures
+            WHERE client_submission_id = $1
+            ORDER BY display_order
+          `,
+          [storageSubmissionId],
         );
       }
 
@@ -1566,7 +1613,7 @@ router.post(
           resolvedCandidateId === null
             ? "unassigned"
             : `roster-${resolvedCandidateId}`,
-          clientSubmissionId,
+          storageSubmissionId,
           `${index + 1}.${extension}`,
         ].join("/");
 
@@ -1590,7 +1637,7 @@ router.post(
             req.user.id,
             s3Key,
             resolvedCandidateId,
-            clientSubmissionId,
+            storageSubmissionId,
             index + 1,
             additional,
             candidateId,

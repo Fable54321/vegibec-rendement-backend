@@ -1,12 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  conflictingCandidatePhotoSubmissionId,
   manualCandidateNameColumns,
   normalizePracticalTaskDescription,
   normalizeLegacyPracticalAnswers,
   parseSubmittedAnswers,
   validatePracticalTaskAnswer,
 } from "./CandidateInterviews.routes";
+
+test("derives a stable quarantine ID for a conflicting candidate photo upload", () => {
+  const input = {
+    clientSubmissionId: "a7dc8946-8d87-42b8-a1d3-4c37ffd4aa16",
+    candidateId: null,
+    candidateNumber: "38",
+    candidateName: "Candidate Test",
+    files: [{ mimetype: "image/jpeg", buffer: Buffer.from("photo") }],
+  };
+  const first = conflictingCandidatePhotoSubmissionId(input);
+
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(conflictingCandidatePhotoSubmissionId(input), first);
+  assert.notEqual(
+    conflictingCandidatePhotoSubmissionId({
+      ...input,
+      files: [{ mimetype: "image/jpeg", buffer: Buffer.from("different photo") }],
+    }),
+    first,
+  );
+});
 
 const taskId = "7ea27756-08b7-4d13-9e12-26354a69c99c";
 
