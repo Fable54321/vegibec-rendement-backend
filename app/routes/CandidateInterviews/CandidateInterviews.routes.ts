@@ -251,9 +251,9 @@ const numberOption = (
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 };
 
-function validateAnswer(question: QuestionRow, value: unknown): string | null {
+export function validateAnswer(question: QuestionRow, value: unknown): string | null {
   if (isEmptyAnswer(value)) {
-    return question.is_required ? "Une réponse est requise." : null;
+    return null;
   }
 
   switch (question.answer_type) {
@@ -301,44 +301,29 @@ function validateAnswer(question: QuestionRow, value: unknown): string | null {
   }
 }
 
-const normalizeQuestionText = (text: string) =>
-  text
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase();
+export function validateInterviewCandidateContact(input: {
+  firstName: string;
+  lastName: string;
+  phoneNumber1: string;
+  phoneNumber2: string;
+}) {
+  const errors: Record<string, string> = {};
+  if (input.firstName.length > 100) {
+    errors.first_name = "Le prénom est trop long.";
+  }
+  if (input.lastName.length > 100) {
+    errors.last_name = "Le nom de famille est trop long.";
+  }
 
-const mentionsOtherJob = (question: QuestionRow) => {
-  const text = normalizeQuestionText(question.question_text);
-  const describesAdditionalJob = [
-    "autre",
-    "ailleurs",
-    "second",
-    "deuxieme",
-  ].some((term) => text.includes(term));
-  return (
-    describesAdditionalJob &&
-    ["emploi", "travail", "metier", "job"].some((term) => text.includes(term))
-  );
-};
-
-function findOtherJobDependency(questions: QuestionRow[]) {
-  const trigger = questions.find(
-    (question) =>
-      question.answer_type === "boolean" && mentionsOtherJob(question),
-  );
-  if (!trigger) return null;
-
-  const detail = questions
-    .filter(
-      (question) =>
-        question.section_id === trigger.section_id &&
-        question.answer_type === "text" &&
-        question.display_order > trigger.display_order,
-    )
-    .sort((left, right) => left.display_order - right.display_order)
-    .find(mentionsOtherJob);
-
-  return detail ? { triggerId: trigger.id, detailId: detail.id } : null;
+  const isValidPhone = (phone: string) =>
+    phone.length <= 30 && (phone.match(/\d/g)?.length ?? 0) >= 7;
+  if (input.phoneNumber1 && !isValidPhone(input.phoneNumber1)) {
+    errors.phone_number_1 = "Le numéro de téléphone principal est invalide.";
+  }
+  if (input.phoneNumber2 && !isValidPhone(input.phoneNumber2)) {
+    errors.phone_number_2 = "Le deuxième numéro de téléphone est invalide.";
+  }
+  return errors;
 }
 
 export function validatePracticalTaskAnswer(value: unknown): string | null {
@@ -2268,38 +2253,15 @@ router.post("/", async (req, res) => {
   const answers = req.body?.answers as unknown;
   const candidateId = req.body?.candidate_id as unknown;
 
-  const candidateFieldErrors: Record<string, string> = {};
+  const candidateFieldErrors = validateInterviewCandidateContact({
+    firstName,
+    lastName,
+    phoneNumber1,
+    phoneNumber2,
+  });
 
   if (candidateId != null && !isCandidateId(candidateId)) {
     candidateFieldErrors.candidate_id = "Identifiant du candidat invalide.";
-  }
-
-  if (!firstName) {
-    candidateFieldErrors.first_name = "Le prénom est requis.";
-  } else if (firstName.length > 100) {
-    candidateFieldErrors.first_name = "Le prénom est trop long.";
-  }
-
-  if (!lastName) {
-    candidateFieldErrors.last_name = "Le nom de famille est requis.";
-  } else if (lastName.length > 100) {
-    candidateFieldErrors.last_name = "Le nom de famille est trop long.";
-  }
-
-  const isValidPhone = (phone: string) =>
-    phone.length <= 30 && (phone.match(/\d/g)?.length ?? 0) >= 7;
-
-  if (!phoneNumber1) {
-    candidateFieldErrors.phone_number_1 =
-      "Le numéro de téléphone principal est requis.";
-  } else if (!isValidPhone(phoneNumber1)) {
-    candidateFieldErrors.phone_number_1 =
-      "Le numéro de téléphone principal est invalide.";
-  }
-
-  if (phoneNumber2 && !isValidPhone(phoneNumber2)) {
-    candidateFieldErrors.phone_number_2 =
-      "Le deuxième numéro de téléphone est invalide.";
   }
 
   if (rawComment != null && typeof rawComment !== "string") {
@@ -2523,16 +2485,6 @@ router.post("/", async (req, res) => {
       );
 
       if (validationError) fieldErrors[String(question.id)] = validationError;
-    }
-
-    const otherJobDependency = findOtherJobDependency(questionsResult.rows);
-    if (
-      otherJobDependency &&
-      answersByQuestionId.get(otherJobDependency.triggerId) === true &&
-      isEmptyAnswer(answersByQuestionId.get(otherJobDependency.detailId))
-    ) {
-      fieldErrors[String(otherJobDependency.detailId)] =
-        "Une réponse est requise.";
     }
 
     for (const task of practicalTasksResult.rows.filter((item) => !sectionCode || item.section_code === sectionCode)) {

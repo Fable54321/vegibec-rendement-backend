@@ -7,6 +7,8 @@ import {
   normalizePracticalTaskDescription,
   normalizeLegacyPracticalAnswers,
   parseSubmittedAnswers,
+  validateAnswer,
+  validateInterviewCandidateContact,
   validatePracticalTaskAnswer,
 } from "./CandidateInterviews.routes";
 
@@ -121,6 +123,29 @@ test("validates practical-task ratings on the 1 to 5 scale", () => {
   assert.match(validatePracticalTaskAnswer(0) ?? "", /1 et 5/);
   assert.match(validatePracticalTaskAnswer(6) ?? "", /1 et 5/);
   assert.match(validatePracticalTaskAnswer("5") ?? "", /1 et 5/);
+});
+
+test("allows an interview section to be submitted with unanswered fields", () => {
+  assert.equal(validateAnswer({
+    id: 23,
+    section_id: 7,
+    section: "Pascal",
+    section_code: "pascal",
+    question_text: "Opinion générale du candidat",
+    answer_type: "rating",
+    options: { min: 1, max: 5 },
+    display_order: 1,
+    is_required: true,
+  }, undefined), null);
+});
+
+test("allows an interview section without candidate contact details", () => {
+  assert.deepEqual(validateInterviewCandidateContact({
+    firstName: "Maria",
+    lastName: "",
+    phoneNumber1: "",
+    phoneNumber2: "",
+  }), {});
 });
 
 test("normalizes practical-task descriptions", () => {
