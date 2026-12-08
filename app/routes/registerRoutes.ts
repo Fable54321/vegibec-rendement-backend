@@ -104,6 +104,7 @@ function registerPublicRoutes(app: Express): void {
       res.status(500).json({ error: "Database error" });
     }
   });
+   app.use("/candidate-interviews", candidateInterviewsRoute);
 
   app.use("/unprotected", unprotectedRoute);
   app.use("/signature", signatureRoute);
@@ -145,7 +146,7 @@ function registerProtectedRoutes(app: Express): void {
   app.use("/sales", salesOrdersRoute);
   app.use("/alternative-auth", alternativeAuthRoute);
   app.use("/hr-logs", hrLogsRoute);
-  app.use("/candidate-interviews", candidateInterviewsRoute);
+ 
   app.use(taskCostCreationRoute);
   app.use("/fix-field", addFieldsRoute);
   app.use(taskCostsRoute);

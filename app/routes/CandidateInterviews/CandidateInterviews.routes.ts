@@ -638,7 +638,7 @@ router.post("/recovery-uploads/:id/complete", async (req, res) => {
   }
 });
 
-router.use(requireAppRole("main", ["admin"]));
+
 
 router.get("/recovery-uploads", async (_req, res) => {
   try {
