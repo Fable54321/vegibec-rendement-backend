@@ -108,7 +108,15 @@ router.patch(
 );
 router.delete(
   "/scan-sessions/:token/items/:itemId",
+  (req, res, next) => {
+    console.log("[DELETE] Route reached", req.params);
+    next();
+  },
   portalAccess,
+  (req, res, next) => {
+    console.log("[DELETE] Middleware passed");
+    next();
+  },
   deleteScanSessionItem,
 );
 router.post("/analyze-document", portalAccess, analyzeTransportDocument);
