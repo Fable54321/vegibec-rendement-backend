@@ -994,15 +994,24 @@ export async function resolveScanSessionItem(req: Request, res: Response): Promi
 export async function deleteScanSessionItem(req: Request, res: Response): Promise<void> {
   try {
     await ensureTransportScanTables();
+
     const result = await pool.query(
       `DELETE FROM logistics.transport_scan_items i
        USING logistics.transport_scan_sessions s
-       WHERE i.id = $1 AND i.session_token = $2 AND s.token = i.session_token
-         AND s.owner_user_id = $3 AND s.expires_at > NOW() AND i.confirmed = false
+       WHERE i.id = $1
+         AND i.session_token = $2
+         AND s.token = i.session_token
+         AND s.owner_user_id = $3
+         AND s.expires_at > NOW()
        RETURNING i.id`,
       [Number(req.params.itemId), req.params.token, req.user!.id],
     );
-    if (!result.rows.length) { res.status(404).json({ error: "Pending scanned order not found" }); return; }
+
+    if (!result.rows.length) {
+      res.status(404).json({ error: "Scanned order not found" });
+      return;
+    }
+
     res.status(204).send();
   } catch (error) {
     console.error("Delete transport scan item error:", error);
