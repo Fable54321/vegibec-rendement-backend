@@ -105,6 +105,16 @@ const safeRecoveryFilename = (value: string) => {
     : `${cleaned || "recrutement-vegibec"}.zip`;
 };
 
+export function numberedRecoveryFilename(filename: string, suffix: number) {
+  if (suffix <= 0) return filename;
+  const extensionIndex = filename.toLocaleLowerCase().lastIndexOf(".zip");
+  const stem = extensionIndex === filename.length - 4
+    ? filename.slice(0, extensionIndex)
+    : filename;
+  const extension = extensionIndex === filename.length - 4 ? filename.slice(extensionIndex) : "";
+  return `${stem}-${suffix}${extension}`;
+}
+
 const publicRecoveryUpload = ({ s3_key: _s3Key, ...row }: RecoveryUploadRow) => ({
   ...row,
   file_size: Number(row.file_size),
@@ -496,11 +506,7 @@ router.get("/questions", async (_req, res) => {
   }
 });
 
-router.use(requireAppRole("main", ["admin"]));
-
 router.post("/recovery-uploads/prepare", async (req, res) => {
-  if (!req.user?.id) return res.status(401).json({ error: "Non authentifié." });
-
   const clientUploadId = typeof req.body?.client_upload_id === "string"
     ? req.body.client_upload_id.trim()
     : "";
@@ -534,39 +540,77 @@ router.post("/recovery-uploads/prepare", async (req, res) => {
     return res.status(400).json({ error: "Le dossier contient trop de fichiers." });
   }
 
-  const filename = safeRecoveryFilename(rawFilename);
-  const s3Key = `candidate-recovery-uploads/${clientUploadId}/${filename}`;
-
+  const requestedFilename = safeRecoveryFilename(rawFilename);
+  const client = await pool.connect();
   try {
-    const result = await pool.query<{ id: string }>(
-      `
-        INSERT INTO candidates_interviews.recovery_uploads (
-          client_upload_id, uploaded_by_user_id, tablet_label, filename,
-          s3_key, file_size, file_count, status
-        ) VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, 'pending')
-        ON CONFLICT (client_upload_id) DO UPDATE SET
-          uploaded_by_user_id = EXCLUDED.uploaded_by_user_id,
-          tablet_label = EXCLUDED.tablet_label,
-          filename = EXCLUDED.filename,
-          s3_key = EXCLUDED.s3_key,
-          file_size = EXCLUDED.file_size,
-          file_count = EXCLUDED.file_count
-        RETURNING id::text
-      `,
-      [clientUploadId, req.user.id, tabletLabel, filename, s3Key, fileSize, fileCount],
+    await client.query("BEGIN");
+    const existing = await client.query<{
+      id: string;
+      filename: string;
+      s3_key: string;
+    }>(
+      `SELECT id::text, filename, s3_key
+       FROM candidates_interviews.recovery_uploads
+       WHERE client_upload_id = $1
+       FOR UPDATE`,
+      [clientUploadId],
     );
+
+    let id: string;
+    let filename: string;
+    let s3Key: string;
+    if (existing.rows[0]) {
+      ({ id, filename, s3_key: s3Key } = existing.rows[0]);
+      await client.query(
+        `UPDATE candidates_interviews.recovery_uploads
+         SET tablet_label = NULLIF($2, ''), file_size = $3, file_count = $4
+         WHERE client_upload_id = $1`,
+        [clientUploadId, tabletLabel, fileSize, fileCount],
+      );
+    } else {
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+        ["candidate-recovery-filenames"],
+      );
+      let suffix = 0;
+      for (;;) {
+        filename = numberedRecoveryFilename(requestedFilename, suffix);
+        const collision = await client.query(
+          "SELECT 1 FROM candidates_interviews.recovery_uploads WHERE filename = $1 LIMIT 1",
+          [filename],
+        );
+        if (!collision.rows.length) break;
+        suffix += 1;
+      }
+      s3Key = `candidate-recovery-uploads/${clientUploadId}/${filename}`;
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO candidates_interviews.recovery_uploads (
+           client_upload_id, uploaded_by_user_id, tablet_label, filename,
+           s3_key, file_size, file_count, status
+         ) VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, 'pending')
+         RETURNING id::text`,
+        [clientUploadId, req.user?.id ?? null, tabletLabel, filename, s3Key, fileSize, fileCount],
+      );
+      id = inserted.rows[0].id;
+    }
+    await client.query("COMMIT");
+
     const uploadUrl = await getSignedUploadUrl({
       key: s3Key,
       contentType: "application/zip",
       expiresIn: 60 * 60,
     });
     return res.status(201).json({
-      recovery_upload_id: result.rows[0].id,
+      recovery_upload_id: id,
+      filename,
       upload_url: uploadUrl,
     });
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
     console.error("Unable to prepare candidate recovery upload:", error);
     return res.status(500).json({ error: "Impossible de préparer l’envoi du dossier." });
+  } finally {
+    client.release();
   }
 });
 
@@ -609,6 +653,8 @@ router.post("/recovery-uploads/:id/complete", async (req, res) => {
   }
 });
 
+router.use(requireAppRole("main", ["admin"]));
+
 router.get("/recovery-uploads", async (_req, res) => {
   try {
     const result = await pool.query<RecoveryUploadRow>(`
@@ -623,9 +669,9 @@ router.get("/recovery-uploads", async (_req, res) => {
         recovery.status,
         recovery.created_at::text,
         recovery.uploaded_at::text,
-        uploader.username AS uploaded_by
+        COALESCE(uploader.username, 'Lien public') AS uploaded_by
       FROM candidates_interviews.recovery_uploads recovery
-      JOIN public.users uploader ON uploader.id = recovery.uploaded_by_user_id
+      LEFT JOIN public.users uploader ON uploader.id = recovery.uploaded_by_user_id
       ORDER BY recovery.created_at DESC
       LIMIT 200
     `);

@@ -9,7 +9,7 @@ async function migrate(): Promise<void> {
       CREATE TABLE IF NOT EXISTS candidates_interviews.recovery_uploads (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         client_upload_id uuid NOT NULL UNIQUE,
-        uploaded_by_user_id integer NOT NULL REFERENCES public.users(id),
+        uploaded_by_user_id integer REFERENCES public.users(id),
         tablet_label varchar(100),
         filename varchar(200) NOT NULL,
         s3_key text NOT NULL UNIQUE,

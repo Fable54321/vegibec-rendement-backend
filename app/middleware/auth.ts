@@ -14,11 +14,23 @@ declare global {
   }
 }
 
+export function isPublicRecoveryUploadRequest(method: string, originalUrl: string) {
+  const path = originalUrl.split("?")[0];
+  return method === "POST" && (
+    path === "/candidate-interviews/recovery-uploads/prepare" ||
+    /^\/candidate-interviews\/recovery-uploads\/\d+\/complete$/.test(path)
+  );
+}
+
 export const authMiddleware = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ) => {
+  const isPublicRecoveryUpload = isPublicRecoveryUploadRequest(
+    req.method,
+    req.originalUrl,
+  );
   const publicPaths = [
     "/api/vegReports",
     "/auth",
@@ -27,7 +39,10 @@ export const authMiddleware = async (
     "/transport/public-scan",
   ];
 
-  if (publicPaths.some((path) => req.originalUrl.startsWith(path))) {
+  if (
+    isPublicRecoveryUpload ||
+    publicPaths.some((path) => req.originalUrl.startsWith(path))
+  ) {
     return next();
   }
 

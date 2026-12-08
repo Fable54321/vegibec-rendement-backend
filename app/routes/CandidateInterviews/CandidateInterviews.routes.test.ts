@@ -3,11 +3,18 @@ import test from "node:test";
 import {
   conflictingCandidatePhotoSubmissionId,
   manualCandidateNameColumns,
+  numberedRecoveryFilename,
   normalizePracticalTaskDescription,
   normalizeLegacyPracticalAnswers,
   parseSubmittedAnswers,
   validatePracticalTaskAnswer,
 } from "./CandidateInterviews.routes";
+
+test("adds a numeric suffix before the extension for duplicate recovery folders", () => {
+  assert.equal(numberedRecoveryFilename("recrutement-tablette.zip", 0), "recrutement-tablette.zip");
+  assert.equal(numberedRecoveryFilename("recrutement-tablette.zip", 1), "recrutement-tablette-1.zip");
+  assert.equal(numberedRecoveryFilename("recrutement-tablette.zip", 2), "recrutement-tablette-2.zip");
+});
 
 test("derives a stable quarantine ID for a conflicting candidate photo upload", () => {
   const input = {
