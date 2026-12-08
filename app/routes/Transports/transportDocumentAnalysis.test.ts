@@ -55,6 +55,7 @@ test("preserves Cybertrace sales-order fields", () => {
     clientNumber: "0033",
     customerPo: "43366",
     salesOrderNumber: "214114",
+    carrier: "PICK UP",
     loadedDate: "2026-11-19",
     pallets: 24,
     totalWeight: "48 000",
@@ -74,6 +75,7 @@ test("preserves Cybertrace sales-order fields", () => {
   assert.equal(analysis.salesOrderNumber, "214114");
   assert.equal(analysis.clientNumber, "0033");
   assert.equal(analysis.customerPo, "43366");
+  assert.equal(analysis.carrier, "PICK UP");
   assert.equal(analysis.pallets, 24);
   assert.equal(analysis.totalWeight, 48000);
   assert.equal(analysis.products[0].code, "380");

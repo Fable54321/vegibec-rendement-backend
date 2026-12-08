@@ -225,11 +225,11 @@ const transportDocumentRecognitionPrompt = `Read this delivery/order document ca
 
 SUPPORTED LAYOUTS: recognize both of these formats. (1) Legacy Vegibec "Chargement voyage" printed forms, using all legacy rules below. (2) Cybertrace "Commande de vente" application screenshots. First identify the layout from its visible title and structure, then apply only the corresponding layout rules. Never mix values from the two layouts.
 
-CYBERTRACE SALES-ORDER SCREEN RULE (highest priority when the window title is "Commande de vente"): the large grid on the LEFT is only a list of many orders and must be ignored completely, including its highlighted row, customer names, dates, voyage numbers, PO values, and product-free columns. Read the selected order only from the detail panel on the RIGHT and its product table across the BOTTOM. The destination comes from the right-side "Expédié à" block; use the right-side "Vendu à" block only if "Expédié à" is empty. Extract clientNumber from the numeric prefix before the first hyphen in that destination selector (for example, "35 - Fermes Michel Riend..." means clientNumber "35"), even when the client name is visually truncated. Extract salesOrderNumber only from the right-side field "No bon de commande de vente". This is the sole order identity number. Ignore "Voyage", "Prochain no de voyage", PO numbers, and every number in the left grid when identifying the order. Extract customerPo from the right-side field "PO Client". Extract loadedDate from the date directly below the right-side label "Chargé".
+CYBERTRACE SALES-ORDER SCREEN RULE (highest priority when the window title is "Commande de vente"): the large grid on the LEFT is only a list of many orders and must be ignored completely, including its highlighted row, customer names, dates, voyage numbers, PO values, and product-free columns. Read the selected order only from the detail panel on the RIGHT and its product table across the BOTTOM. The destination comes from the right-side "Expédié à" block; use the right-side "Vendu à" block only if "Expédié à" is empty. Extract clientNumber from the numeric prefix before the first hyphen in that destination selector (for example, "35 - Fermes Michel Riend..." means clientNumber "35"), even when the client name is visually truncated. Extract salesOrderNumber only from the right-side field "No bon de commande de vente". This is the sole order identity number. Ignore "Voyage", "Prochain no de voyage", PO numbers, and every number in the left grid when identifying the order. Extract customerPo from the right-side field "PO Client". Extract loadedDate from the date directly below the right-side label "Chargé". Extract carrier from the value directly below the right-side label "Transporteur"; preserve values such as "PICK UP" exactly and never substitute the adjacent "Vendeur" value.
 
 CYBERTRACE PRODUCT TABLE RULE: read product rows only from the BOTTOM table. Map "Code Produit" to code, "Description" to name, and "Quantité Commandée" to quantityLabel and quantity. Do not use "Quantité Expédiée" for planning. Return lotNumber as null because "No GL" is not a lot number. For pallets, use "Nb palette réel" when it is greater than zero; otherwise use "Prévu". Map "Type palette" to palletType. The top-level pallets is the sum of those selected per-row pallet values. Read totalWeight from the bottom summary labelled "Poids total estimé". Do not calculate it and do not read totals or values from the left order list.
 
-MULTIPLE-IMAGE RULE: when several images are supplied, they are different views of the SAME document, never separate orders. The first image is the complete screenshot. The next image is an enlarged crop of the selected-order panel on the right. The final image is an enlarged crop of the bottom product table and footer. Use the complete screenshot to understand the layout, then use the enlarged crops as the source of truth for exact characters, digits, and decimal values. Do not duplicate rows or totals merely because they appear in both the complete image and a crop.
+MULTIPLE-IMAGE RULE: when several images are supplied, they are different views of the SAME document, never separate orders. The first image is the complete screenshot. When four images are supplied, image 2 is a focused crop of the Transporteur row, image 3 is an enlarged crop of the selected-order panel on the right, and image 4 is an enlarged crop of the bottom product table and footer. Use the complete screenshot to understand the layout, then use the enlarged crops as the source of truth for exact characters, digits, and decimal values. Do not duplicate rows or totals merely because they appear in both the complete image and a crop.
 
 ADDITIONAL CYBERTRACE PRECISION RULES: customerPo must preserve every leading zero exactly and must be returned as a string. For loadedDate, use only the date below "Chargé"; never use "Commandé", "Livré", "Expédié", or "Date modifié". Read every visible bottom product row by following each value vertically from its header. Do not confuse "Quantité Commandée" with the adjacent "Quantité Expédiée", "Prix Unitaire", "No GL", "Nb palette réel", or "Prévu" values. In the bottom summary, spaces are thousands separators. The enlarged crops supersede unclear characters in the complete screenshot.
 
@@ -263,6 +263,7 @@ const transportDocumentRecognitionSchema = {
     postalCode: { type: ["string", "null"] },
     customerPo: { type: ["string", "null"] },
     salesOrderNumber: { type: ["string", "null"] },
+    carrier: { type: ["string", "null"] },
     loadedDate: { type: ["string", "null"] },
     pallets: { type: ["integer", "null"] },
     totalWeight: { type: ["number", "null"] },
@@ -304,6 +305,7 @@ const transportDocumentRecognitionSchema = {
     "postalCode",
     "customerPo",
     "salesOrderNumber",
+    "carrier",
     "loadedDate",
     "pallets",
     "totalWeight",
@@ -352,7 +354,7 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
     : [];
   const detailImageDataUrls = suppliedDetailImages
     .filter((value: unknown): value is string => typeof value === "string")
-    .slice(0, 2);
+    .slice(0, 3);
   const imageDataUrls = [imageDataUrl, ...detailImageDataUrls];
   const imageInput = {
     suppliedDetailImageCount: suppliedDetailImages.length,
@@ -420,9 +422,13 @@ export async function analyzeTransportDocument(req: Request, res: Response): Pro
     });
     res.status(400).json({ error: "Une image JPEG, PNG ou WebP valide est requise." }); return;
   }
-  const imageSetInstruction = detailImageDataUrls.length
-    ? "Image 1 is the complete screenshot. Image 2 is the enlarged selected-order panel. Image 3 is the enlarged product table and footer."
-    : "A single complete document image is supplied.";
+  const imageSetInstruction = detailImageDataUrls.length >= 3
+    ? "Image 1 is the complete screenshot. Image 2 is the focused Carrier / Transporteur row. Image 3 is the enlarged selected-order panel. Image 4 is the enlarged product table and footer."
+    : detailImageDataUrls.length === 2
+      ? "Image 1 is the complete screenshot. Image 2 is the enlarged selected-order panel. Image 3 is the enlarged product table and footer."
+      : detailImageDataUrls.length === 1
+        ? "Image 1 is the complete screenshot. Image 2 is an enlarged detail from the same document."
+        : "A single complete document image is supplied.";
   try {
     if (openRouterApiKey) {
       stage = "provider-request";

@@ -18,6 +18,7 @@ export type NormalizedTransportDocumentAnalysis = {
   postalCode: string | null;
   customerPo: string | null;
   salesOrderNumber: string | null;
+  carrier: string | null;
   loadedDate: unknown;
   pallets: number | null;
   totalWeight: number | null;
@@ -105,6 +106,7 @@ export function normalizeTransportDocumentAnalysis(
     postalCode: textOrNull(parsed?.postalCode),
     customerPo: textOrNull(parsed?.customerPo),
     salesOrderNumber: textOrNull(parsed?.salesOrderNumber),
+    carrier: textOrNull(parsed?.carrier),
     loadedDate: parsed?.loadedDate ?? null,
     pallets: integerOrNull(parsed?.pallets),
     totalWeight: parseTransportDecimal(parsed?.totalWeight),
