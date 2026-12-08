@@ -1888,9 +1888,9 @@ export const completedInterviewGroupsSelect = (where = "") => `
   ORDER BY completed_at DESC NULLS LAST, complete.latest_interview_id DESC
 `;
 
-export const incompleteInterviewGroupsSelect = `
+const incompleteInterviewGroupingCtes = `
   WITH required_sections AS (
-    SELECT section.id, section.code, section.display_order
+    SELECT section.id, section.code, section.name, section.display_order
     FROM candidates_interviews.sections section
     WHERE section.is_active = TRUE
       AND (
@@ -1952,6 +1952,10 @@ export const incompleteInterviewGroupsSelect = `
     HAVING max(latest.candidate_id) IS NULL
       OR count(DISTINCT latest.section_code) < (SELECT count(*) FROM required_sections)
   )
+`;
+
+export const incompleteInterviewGroupsSelect = (where = "WHERE NOT COALESCE(candidate.is_blacklisted, FALSE)") => `
+  ${incompleteInterviewGroupingCtes}
   SELECT
     'incomplete-' || incomplete.latest_interview_id::text AS id,
     incomplete.candidate_id,
@@ -1986,8 +1990,31 @@ export const incompleteInterviewGroupsSelect = `
   ) face_photo ON TRUE
   LEFT JOIN candidates_interviews.candidate_pictures legacy_picture
     ON legacy_picture.id = representative.picture_id
-  WHERE NOT COALESCE(candidate.is_blacklisted, FALSE)
+  ${where}
   ORDER BY completed_at DESC NULLS LAST, incomplete.latest_interview_id DESC
+`;
+
+export const incompleteInterviewAnswersSelect = `
+  ${incompleteInterviewGroupingCtes}
+  SELECT
+    answer.id,
+    answer.question_id,
+    answer.practical_task_id,
+    COALESCE(question.question_text, task.description) AS question_text,
+    required.name AS section_name,
+    required.code AS section_code,
+    answer.answer_value AS value
+  FROM incomplete_groups incomplete
+  JOIN latest_sections latest
+    ON latest.interview_group = incomplete.interview_group
+  JOIN required_sections required ON required.code = latest.section_code
+  JOIN candidates_interviews.answers answer ON answer.interview_id = latest.interview_id
+  LEFT JOIN candidates_interviews.questions question ON question.id = answer.question_id
+  LEFT JOIN candidates_interviews.practical_tasks task ON task.id = answer.practical_task_id
+  WHERE incomplete.latest_interview_id = $1
+    AND COALESCE(question.section_id, task.section_id) = required.id
+  ORDER BY required.display_order,
+    COALESCE(question.display_order, task.display_order), answer.id
 `;
 
 async function publicCompletedInterview({
@@ -2022,7 +2049,7 @@ router.get("/", async (_req, res) => {
 router.get("/incomplete", async (_req, res) => {
   try {
     const result = await pool.query<IncompleteInterviewRow>(
-      incompleteInterviewGroupsSelect,
+      incompleteInterviewGroupsSelect(),
     );
     const interviews = await Promise.all(
       result.rows.map(publicCompletedInterview),
@@ -2033,6 +2060,47 @@ router.get("/incomplete", async (_req, res) => {
     return res
       .status(500)
       .json({ error: "Impossible de charger les entrevues incomplètes." });
+  }
+});
+
+router.get("/incomplete/:id", async (req, res) => {
+  const match = /^incomplete-(\d+)$/.exec(req.params.id);
+  const latestInterviewId = match ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(latestInterviewId) || latestInterviewId < 1) {
+    return res.status(400).json({ error: "Identifiant de résultat invalide." });
+  }
+
+  try {
+    const [interviewResult, answersResult] = await Promise.all([
+      pool.query<IncompleteInterviewRow>(
+        incompleteInterviewGroupsSelect(
+          "WHERE NOT COALESCE(candidate.is_blacklisted, FALSE) AND incomplete.latest_interview_id = $1",
+        ),
+        [latestInterviewId],
+      ),
+      pool.query<{
+        id: number;
+        question_id: number | null;
+        practical_task_id: string | null;
+        question_text: string;
+        section_name: string;
+        section_code: string;
+        value: unknown;
+      }>(incompleteInterviewAnswersSelect, [latestInterviewId]),
+    ]);
+    const interview = interviewResult.rows[0];
+    if (!interview) {
+      return res.status(404).json({ error: "Entrevue incomplète introuvable." });
+    }
+    return res.set("Cache-Control", "no-store").json({
+      interview: {
+        ...await publicCompletedInterview(interview),
+        answers: answersResult.rows,
+      },
+    });
+  } catch (error) {
+    console.error("Error loading an incomplete grouped interview:", error);
+    return res.status(500).json({ error: "Impossible de charger cette entrevue." });
   }
 });
 
