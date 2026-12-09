@@ -22,12 +22,34 @@ export function isPublicRecoveryUploadRequest(method: string, originalUrl: strin
   );
 }
 
+export function isPublicCandidateResultsRequest(
+  method: string,
+  originalUrl: string,
+) {
+  if (method !== "GET") return false;
+
+  const url = new URL(originalUrl, "http://localhost");
+  const path = url.pathname.replace(/\/$/, "") || "/";
+
+  return path === "/candidate-interviews" ||
+    path === "/candidate-interviews/incomplete" ||
+    /^\/candidate-interviews\/incomplete\/incomplete-\d+$/.test(path) ||
+    /^\/candidate-interviews\/results\/candidate-\d+$/.test(path) ||
+    /^\/candidate-interviews\/\d+$/.test(path) ||
+    (path === "/candidate-interviews/roster" &&
+      url.searchParams.get("view") === "results");
+}
+
 export const authMiddleware = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ) => {
   const isPublicRecoveryUpload = isPublicRecoveryUploadRequest(
+    req.method,
+    req.originalUrl,
+  );
+  const isPublicCandidateResults = isPublicCandidateResultsRequest(
     req.method,
     req.originalUrl,
   );
@@ -41,6 +63,7 @@ export const authMiddleware = async (
 
   if (
     isPublicRecoveryUpload ||
+    isPublicCandidateResults ||
     publicPaths.some((path) => req.originalUrl.startsWith(path))
   ) {
     return next();

@@ -21,7 +21,7 @@ function createPublicCandidateApp() {
   return app;
 }
 
-test("candidate writes reach validation without authentication", async () => {
+test("candidate writes require authentication", async () => {
   const app = createPublicCandidateApp();
   const [interview, photos, practicalTask] = await Promise.all([
     request(app).post("/candidate-interviews").send({}),
@@ -29,9 +29,9 @@ test("candidate writes reach validation without authentication", async () => {
     request(app).post("/candidate-interviews/practical-tasks").send({}),
   ]);
 
-  assert.equal(interview.status, 400);
-  assert.equal(photos.status, 400);
-  assert.equal(practicalTask.status, 400);
+  assert.equal(interview.status, 401);
+  assert.equal(photos.status, 401);
+  assert.equal(practicalTask.status, 401);
 });
 
 test("adds a numeric suffix before the extension for duplicate recovery folders", () => {
