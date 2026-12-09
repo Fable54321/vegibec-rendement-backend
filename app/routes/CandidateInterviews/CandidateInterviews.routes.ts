@@ -2,7 +2,10 @@ import { NextFunction, Request, Response, Router } from "express";
 import { createHash } from "node:crypto";
 import multer from "multer";
 import { pool } from "../../db";
-import { requireAppRole } from "../../middleware/auth";
+import {
+  isPublicCandidateResultsRequest,
+  requireAppRole,
+} from "../../middleware/auth";
 import {
   deleteObjectFromS3,
   getObjectMetadataFromS3,
@@ -637,8 +640,12 @@ router.post("/recovery-uploads/:id/complete", async (req, res) => {
     return res.status(500).json({ error: "Impossible de confirmer l’envoi du dossier." });
   }
 });
-
-
+const requireCandidateAdmin = requireAppRole("main", ["admin"]);
+router.use((req, res, next) =>
+  isPublicCandidateResultsRequest(req.method, req.originalUrl)
+    ? next()
+    : requireCandidateAdmin(req, res, next)
+);
 
 router.get("/recovery-uploads", async (_req, res) => {
   try {
@@ -803,6 +810,8 @@ const candidateProfileColumns = `
 `;
 const candidatePickerColumns =
   "profile.id, name, surname, phone_number_1, phone_number_2, numbers.is_manual_entry";
+const candidateResultsColumns =
+  "profile.id, name, surname, NULL::text AS phone_number_1, NULL::text AS phone_number_2, numbers.is_manual_entry";
 
 const legacyPhotoInterview = (candidateId: string) => `
   SELECT interview.id, interview.picture_id
@@ -923,7 +932,9 @@ type GalleryPhotoRow = {
 
 router.get("/roster", async (req, res) => {
   const columns =
-    req.query.view === "picker"
+    req.query.view === "results"
+      ? candidateResultsColumns
+      : req.query.view === "picker"
       ? candidatePickerColumns
       : candidateProfileColumns;
   try {
