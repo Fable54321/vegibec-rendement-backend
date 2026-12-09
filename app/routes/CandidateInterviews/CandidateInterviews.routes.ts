@@ -133,6 +133,17 @@ export function manualCandidateNameColumns(candidateName: string) {
   };
 }
 
+export function normalizedCandidateName(firstName: string, lastName: string) {
+  return [firstName, lastName]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase();
+}
+
 type CandidatePhotoUploadLogContext = {
   userId?: number | null;
   path?: string;
@@ -2341,6 +2352,9 @@ router.post("/", async (req, res) => {
   if (candidateId != null && !isCandidateId(candidateId)) {
     candidateFieldErrors.candidate_id = "Identifiant du candidat invalide.";
   }
+  if (candidateId == null && !firstName && !lastName) {
+    candidateFieldErrors.first_name = "Le nom du candidat est requis.";
+  }
 
   if (rawComment != null && typeof rawComment !== "string") {
     candidateFieldErrors.general_information_comment =
@@ -2414,21 +2428,34 @@ router.post("/", async (req, res) => {
   try {
     await client.query("BEGIN");
 
+    // Serialise retries before creating a manual candidate. Without this lock,
+    // simultaneous offline retries can create two candidates before the unique
+    // client submission ID prevents the second interview insert.
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+      [clientSubmissionId],
+    );
+
     const existingInterview = await findSavedInterview();
-    if (existingInterview) {
+    if (
+      existingInterview?.candidate_id !== null &&
+      existingInterview?.candidate_id !== undefined
+    ) {
       await client.query("COMMIT");
       return res.status(200).json({ interview: existingInterview });
     }
 
-    let resolvedCandidateId: number | null = null;
+    type InterviewCandidate = {
+      id: number;
+      first_name: string;
+      last_name: string;
+    };
+
+    let rosterMatch: { rows: InterviewCandidate[] };
     let resolvedFirstName = firstName;
     let resolvedLastName = lastName;
     if (isCandidateId(candidateId)) {
-      const rosterMatch = await client.query<{
-        id: number;
-        first_name: string;
-        last_name: string;
-      }>(
+      rosterMatch = await client.query<InterviewCandidate>(
         `SELECT id, surname AS first_name, name AS last_name
          FROM candidates_interviews.candidates_info
          WHERE id = $1 AND NOT is_blacklisted
@@ -2441,9 +2468,63 @@ router.post("/", async (req, res) => {
           error: "Candidat introuvable. Sélectionnez le candidat dans la liste.",
         });
       }
-      resolvedCandidateId = rosterMatch.rows[0].id;
-      resolvedFirstName = rosterMatch.rows[0].first_name;
-      resolvedLastName = rosterMatch.rows[0].last_name;
+    } else {
+      const submittedName = normalizedCandidateName(firstName, lastName);
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+        [`manual-candidate:${submittedName}`],
+      );
+      rosterMatch = await client.query<InterviewCandidate>(
+        `SELECT id, surname AS first_name, name AS last_name
+         FROM candidates_interviews.candidates_info
+         WHERE lower(regexp_replace(normalize(btrim(regexp_replace(concat_ws(' ', surname, name), '\\s+', ' ', 'g')), NFD), '[\u0300-\u036f]', '', 'g')) = $1
+           AND NOT is_blacklisted
+         ORDER BY id
+         LIMIT 2
+         FOR KEY SHARE`,
+        [submittedName],
+      );
+      if (rosterMatch.rows.length === 0) {
+        rosterMatch = await client.query<InterviewCandidate>(
+          `INSERT INTO candidates_interviews.candidates_info (
+             surname, name, comments, is_manual_entry
+           )
+           VALUES ($1, $2, $3, true)
+           RETURNING id, surname AS first_name, name AS last_name`,
+          [firstName, lastName, MANUAL_CANDIDATE_COMMENT],
+        );
+      }
+      if (rosterMatch.rows.length !== 1) {
+        await client.query("ROLLBACK");
+        return res.status(422).json({
+          error: "Candidat introuvable ou ambigu. Sélectionnez le candidat dans la liste.",
+        });
+      }
+    }
+
+    const resolvedCandidateId = rosterMatch.rows[0].id;
+    resolvedFirstName = rosterMatch.rows[0].first_name;
+    resolvedLastName = rosterMatch.rows[0].last_name;
+
+    // Repair idempotent retries from older builds that saved the interview
+    // before a manual candidate had an ID.
+    if (existingInterview) {
+      const repaired = await client.query<CreatedInterview>(
+        `UPDATE candidates_interviews.candidates_interviews
+         SET candidate_id = $2, first_name = $3, last_name = $4
+         WHERE id = $1 AND candidate_id IS NULL
+         RETURNING ${createdInterviewColumns}`,
+        [
+          existingInterview.id,
+          resolvedCandidateId,
+          resolvedFirstName,
+          resolvedLastName,
+        ],
+      );
+      await client.query("COMMIT");
+      return res.status(200).json({
+        interview: repaired.rows[0] ?? existingInterview,
+      });
     }
 
     const questionsResult = await client.query<QuestionRow>(

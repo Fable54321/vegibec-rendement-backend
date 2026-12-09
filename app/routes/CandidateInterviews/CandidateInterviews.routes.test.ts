@@ -5,6 +5,7 @@ import request from "supertest";
 import candidateInterviewsRouter, {
   conflictingCandidatePhotoSubmissionId,
   manualCandidateNameColumns,
+  normalizedCandidateName,
   numberedRecoveryFilename,
   normalizePracticalTaskDescription,
   normalizeLegacyPracticalAnswers,
@@ -68,6 +69,13 @@ test("preserves a manually entered full name without guessing its parts", () => 
     surname: "María José López García",
     name: "",
   });
+});
+
+test("normalizes manual candidate names for stable server-side matching", () => {
+  assert.equal(
+    normalizedCandidateName("  María   José ", " López-García "),
+    "maria jose lopez-garcia",
+  );
 });
 
 test("parses mixed question and practical-task answers", () => {
