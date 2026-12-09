@@ -3,10 +3,6 @@ import { createHash } from "node:crypto";
 import multer from "multer";
 import { pool } from "../../db";
 import {
-  isPublicCandidateResultsRequest,
-  requireAppRole,
-} from "../../middleware/auth";
-import {
   deleteObjectFromS3,
   getObjectMetadataFromS3,
   getSignedUploadUrl,
@@ -640,13 +636,6 @@ router.post("/recovery-uploads/:id/complete", async (req, res) => {
     return res.status(500).json({ error: "Impossible de confirmer l’envoi du dossier." });
   }
 });
-const requireCandidateAdmin = requireAppRole("main", ["admin"]);
-router.use((req, res, next) =>
-  isPublicCandidateResultsRequest(req.method, req.originalUrl)
-    ? next()
-    : requireCandidateAdmin(req, res, next)
-);
-
 router.get("/recovery-uploads", async (_req, res) => {
   try {
     const result = await pool.query<RecoveryUploadRow>(`
@@ -705,10 +694,6 @@ router.get("/recovery-uploads/:id/download", async (req, res) => {
 });
 
 router.post("/practical-tasks", async (req, res) => {
-  if (!req.user?.id) {
-    return res.status(401).json({ error: "Non authentifié." });
-  }
-
   const id = typeof req.body?.id === "string" && UUID_PATTERN.test(req.body.id)
     ? req.body.id
     : null;
@@ -778,7 +763,7 @@ router.post("/practical-tasks", async (req, res) => {
           AND section.is_active = TRUE
         RETURNING id, section_id, description, display_order
       `,
-      [id, description, req.user.id],
+      [id, description, req.user?.id ?? null],
     );
     if (!inserted.rows[0]) {
       throw new Error("The practical-exercises section is unavailable.");
@@ -1103,10 +1088,6 @@ router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
 });
 
 router.get("/candidates", async (req, res) => {
-  if (!req.user?.id) {
-    return res.status(401).json({ error: "Utilisateur non authentifié." });
-  }
-
   try {
     const result = await pool.query<{
       interview_id: number | null;
@@ -1151,16 +1132,14 @@ router.get("/candidates", async (req, res) => {
           COALESCE(note.note, '') AS note,
           COALESCE(gallery.photo_keys, ARRAY[]::text[]) AS photo_keys
         FROM candidates candidate
-        LEFT JOIN candidates_interviews.candidate_notes note
-          ON note.user_id = $1
-          AND note.candidate_number = candidate.candidate_number
+        LEFT JOIN candidates_interviews.candidate_shared_notes note
+          ON note.candidate_number = candidate.candidate_number
         LEFT JOIN LATERAL (
           SELECT array_agg(photo.s3_key ORDER BY photo.photo_group, photo.position, photo.id) AS photo_keys
           FROM (${candidateGallery}) photo
         ) gallery ON TRUE
         ORDER BY candidate.last_name, candidate.first_name, candidate.candidate_number
       `,
-      [req.user.id],
     );
 
     const candidates = await Promise.all(
@@ -1189,10 +1168,6 @@ router.get("/candidates", async (req, res) => {
 });
 
 router.put("/candidates/:candidateNumber/note", async (req, res) => {
-  if (!req.user?.id) {
-    return res.status(401).json({ error: "Utilisateur non authentifiÃ©." });
-  }
-
   const candidateNumber =
     typeof req.params.candidateNumber === "string"
       ? req.params.candidateNumber.trim()
@@ -1227,19 +1202,18 @@ router.put("/candidates/:candidateNumber/note", async (req, res) => {
 
     const result = await pool.query<{ note: string; updated_at: Date }>(
       `
-        INSERT INTO candidates_interviews.candidate_notes (
-          user_id,
+        INSERT INTO candidates_interviews.candidate_shared_notes (
           candidate_number,
           note
         )
-        VALUES ($1, $2, $3)
-        ON CONFLICT (user_id, candidate_number)
+        VALUES ($1, $2)
+        ON CONFLICT (candidate_number)
         DO UPDATE SET
           note = EXCLUDED.note,
           updated_at = now()
         RETURNING note, updated_at
       `,
-      [req.user.id, candidateNumber, note],
+      [candidateNumber, note],
     );
 
     return res.json({
@@ -1308,16 +1282,7 @@ router.post(
   ["/photos", "/photos/append"],
   receiveCandidatePhotos,
   async (req, res) => {
-    if (!req.user?.id) {
-      return rejectCandidatePhotoUpload(
-        res,
-        401,
-        "unauthenticated",
-        "Utilisateur non authentifié.",
-        { userId: null, path: req.path },
-      );
-    }
-
+    const uploaderId = req.user?.id ?? null;
     const candidateNumber =
       typeof req.body?.candidate_number === "string"
         ? req.body.candidate_number.trim()
@@ -1341,7 +1306,7 @@ router.post(
         : null;
     const files = req.files as Express.Multer.File[] | undefined;
     const uploadLogContext: CandidatePhotoUploadLogContext = {
-      userId: req.user.id,
+      userId: uploaderId,
       path: req.path,
       candidateNumber:
         candidateNumber && candidateNumber.length <= 20 ? candidateNumber : null,
@@ -1651,7 +1616,7 @@ router.post(
           file.mimetype.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
         const s3Key = [
           "candidate-pictures",
-          String(req.user.id),
+          uploaderId === null ? "anonymous" : String(uploaderId),
           resolvedCandidateId === null
             ? "unassigned"
             : `roster-${resolvedCandidateId}`,
@@ -1676,7 +1641,7 @@ router.post(
           RETURNING id
         `,
           [
-            req.user.id,
+            uploaderId,
             s3Key,
             resolvedCandidateId,
             storageSubmissionId,
@@ -2302,10 +2267,6 @@ router.get("/:id", async (req, res) => {
 });
 
 router.post("/", async (req, res) => {
-  if (!req.user?.id) {
-    return res.status(401).json({ error: "Utilisateur non authentifié." });
-  }
-
   const firstName =
     typeof req.body?.first_name === "string" ? req.body.first_name.trim() : "";
   const lastName =

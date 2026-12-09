@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
+import express from "express";
+import request from "supertest";
+import candidateInterviewsRouter, {
   conflictingCandidatePhotoSubmissionId,
   manualCandidateNameColumns,
   numberedRecoveryFilename,
@@ -11,6 +13,26 @@ import {
   validateInterviewCandidateContact,
   validatePracticalTaskAnswer,
 } from "./CandidateInterviews.routes";
+
+function createPublicCandidateApp() {
+  const app = express();
+  app.use(express.json());
+  app.use("/candidate-interviews", candidateInterviewsRouter);
+  return app;
+}
+
+test("candidate writes reach validation without authentication", async () => {
+  const app = createPublicCandidateApp();
+  const [interview, photos, practicalTask] = await Promise.all([
+    request(app).post("/candidate-interviews").send({}),
+    request(app).post("/candidate-interviews/photos/append"),
+    request(app).post("/candidate-interviews/practical-tasks").send({}),
+  ]);
+
+  assert.equal(interview.status, 400);
+  assert.equal(photos.status, 400);
+  assert.equal(practicalTask.status, 400);
+});
 
 test("adds a numeric suffix before the extension for duplicate recovery folders", () => {
   assert.equal(numberedRecoveryFilename("recrutement-tablette.zip", 0), "recrutement-tablette.zip");
