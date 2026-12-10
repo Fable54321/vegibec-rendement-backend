@@ -36,6 +36,7 @@ import purchaseDraftsRoute from "./Portal/Buyer/PurchaseDrafts";
 import purchaseJournalRoute from "./Portal/Buyer/PurchaseJournal";
 import purchaseRequestRoute from "./Portal/Buyer/PurchaseRequest";
 import receiptVoucherRoute from "./Portal/Buyer/ReceiptVoucherRoute";
+import generalUseRouter from "./Portal/Buyer/GeneralUseItems"
 import roomsRoute from "./Portal/RoomsRoute";
 import salesClientsRoute from "./Portal/SalesClientsRoute";
 import suppliersRoute from "./Portal/Buyer/SuppliersRoute";
@@ -168,7 +169,7 @@ function registerProtectedRoutes(app: Express): void {
   app.use("/portal", portalRoute);
   app.use("/portal/foreign-workers", foreignWorkersRoute);
   app.use("/notes", workersNotesRoute)
-
+app.use("/general-use-items", generalUseRouter);
   app.use("/evaluation", evaluationRoute);
   app.use("/evaluation-new", evaluationNewRouter);
   app.use("/warehouse", warehouseProductsRoute);
