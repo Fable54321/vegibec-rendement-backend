@@ -1039,39 +1039,67 @@ router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
   }
 
   const client = await pool.connect();
+  type CandidatePhotoOrderRow = {
+    id: number;
+    client_submission_id: string | null;
+    display_order: number | null;
+    is_additional: boolean;
+  };
+  let databaseRowsBefore: CandidatePhotoOrderRow[] = [];
   try {
     await client.query("BEGIN");
-    const selected = await client.query<{
-      client_submission_id: string | null;
-      display_order: number;
-    }>(
+    const lockedPhotos = await client.query<CandidatePhotoOrderRow>(
       `
-      SELECT client_submission_id, display_order
+      SELECT id, client_submission_id, display_order, is_additional
       FROM candidates_interviews.candidate_pictures
-      WHERE id = $1 AND candidate_id = $2
+      WHERE candidate_id = $1
+      ORDER BY client_submission_id NULLS LAST, display_order NULLS LAST, id
       FOR UPDATE
     `,
-      [photoId, candidateId],
+      [candidateId],
     );
-    const photo = selected.rows[0];
+    databaseRowsBefore = lockedPhotos.rows;
+    const photo = databaseRowsBefore.find((row) => row.id === photoId);
     if (!photo) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Photo introuvable pour ce candidat." });
     }
 
+    console.info("Candidate face photo update started", {
+      candidateId,
+      photoId,
+      selectedClientSubmissionId: photo.client_submission_id,
+      selectedDisplayOrder: photo.display_order,
+      databaseRowsBefore,
+    });
+
     if (photo.client_submission_id && photo.display_order !== 1) {
+      // A single CASE update can temporarily give two rows the same order while
+      // PostgreSQL checks the unique index row-by-row. Free the selected order
+      // first, move the previous face photo, then assign order 1.
       await client.query(
         `
         UPDATE candidates_interviews.candidate_pictures
-        SET display_order = CASE
-          WHEN id = $1 THEN 1
-          WHEN display_order = 1 THEN $2
-          ELSE display_order
-        END
-        WHERE client_submission_id = $3
-          AND display_order IN (1, $2)
+        SET display_order = NULL
+        WHERE id = $1 AND candidate_id = $2
       `,
-        [photoId, photo.display_order, photo.client_submission_id],
+        [photoId, candidateId],
+      );
+      await client.query(
+        `
+        UPDATE candidates_interviews.candidate_pictures
+        SET display_order = $1
+        WHERE client_submission_id = $2 AND display_order = 1
+      `,
+        [photo.display_order, photo.client_submission_id],
+      );
+      await client.query(
+        `
+        UPDATE candidates_interviews.candidate_pictures
+        SET display_order = 1
+        WHERE id = $1 AND candidate_id = $2
+      `,
+        [photoId, candidateId],
       );
     }
 
@@ -1103,11 +1131,29 @@ router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
       );
     }
 
+    const updatedPhotos = await client.query<CandidatePhotoOrderRow>(
+      `
+      SELECT id, client_submission_id, display_order, is_additional
+      FROM candidates_interviews.candidate_pictures
+      WHERE candidate_id = $1
+      ORDER BY client_submission_id NULLS LAST, display_order NULLS LAST, id
+    `,
+      [candidateId],
+    );
     await client.query("COMMIT");
+    console.info("Candidate face photo update committed", {
+      candidateId,
+      photoId,
+      databaseRowsAfter: updatedPhotos.rows,
+    });
     return res.json({ candidate_id: candidateId, primary_picture_id: photoId });
   } catch (error) {
     await client.query("ROLLBACK");
-    console.error("Error updating candidate face photo:", error);
+    console.error(
+      "Error updating candidate face photo:",
+      { candidateId, photoId, databaseRowsBefore },
+      error,
+    );
     return res.status(500).json({ error: "Impossible de modifier la photo de face." });
   } finally {
     client.release();
