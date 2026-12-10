@@ -14,7 +14,7 @@ const USDA_REQUEST_RETRY_DELAYS_MS = [500, 1500]
 const USDA_REQUEST_TIMEOUT_MS = 15000
 const USDA_API_BASE_URLS = [
   process.env.USDA_API_BASE_URL?.trim(),
-  "https://marsapi.ams.usda.gov/services/v3.0",
+  "https://marsapi.ams.usda.gov/services/v3.1",
   "https://marsapi.ams.usda.gov/services/v1.2",
 ].filter(Boolean) as string[]
 const USDA_PUBLIC_BASE_URL = "https://marsapi.ams.usda.gov/services/v1.1/public"
