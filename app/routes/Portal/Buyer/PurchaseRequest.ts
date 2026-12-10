@@ -1,5 +1,5 @@
 import express from "express"
-import { pool } from "../../db"
+import { pool } from "../../../db"
 import crypto from "crypto"
 import rateLimit from "express-rate-limit"
 import {
@@ -46,10 +46,10 @@ import {
   validatePurchaseToken,
   validateReceiptVoucherToken,
   getPurchaseRequestStatusLabel,
-} from "../../routes/Portal/Utils/PurchaseHelper"
-import { actionPurchaseRequestLimiter } from "../Portal/Utils/purchaseRequestLimiters"
-import { uploadBufferToS3 } from "../../services/s3.services"
-import { sendEmail } from "../Visitors/Utils/testSMTP"
+} from "../Utils/PurchaseHelper"
+import { actionPurchaseRequestLimiter } from "../Utils/purchaseRequestLimiters"
+import { uploadBufferToS3 } from "../../../services/s3.services"
+import { sendEmail } from "../../Visitors/Utils/testSMTP"
 import { PoolClient } from "pg"
 
 

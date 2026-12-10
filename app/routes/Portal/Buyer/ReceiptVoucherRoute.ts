@@ -1,14 +1,14 @@
 // routes/Portal/ReceiptVoucherRoute.ts
 import express from "express"
 import type { PoolClient } from "pg"
-import { pool } from "../../db"
+import { pool } from "../../../db"
 import {
   getReceiptVoucherTokenFromRequest,
   validateReceiptVoucherToken,
-} from "./Utils/PurchaseHelper"
-import { generateReceiptVoucherPdf } from "./Utils/PdfReceiptVoucherGeneration"
-import { getSignedUrlForKey, uploadBufferToS3 } from "../../services/s3.services"
-import { authMiddleware } from "../../middleware/auth"
+} from "../Utils/PurchaseHelper"
+import { generateReceiptVoucherPdf } from "../Utils/PdfReceiptVoucherGeneration"
+import { getSignedUrlForKey, uploadBufferToS3 } from "../../../services/s3.services"
+import { authMiddleware } from "../../../middleware/auth"
 
 const router = express.Router()
 

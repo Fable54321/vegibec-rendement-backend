@@ -1,7 +1,7 @@
 import { Router } from "express"
 import type { Request } from "express"
 import type { PoolClient } from "pg"
-import { pool } from "../../db"
+import { pool } from "../../../db"
 import {
   getPurchaseRequestStatusLabel,
   createBuyerValidationToken,
@@ -12,8 +12,8 @@ import {
   buildAdminApprovalUrl,
   buildFinalPurchaseRequestUrl,
   buildReceiptVoucherUrl,
-} from "./Utils/PurchaseHelper"
-import { getSignedUrlForKey } from "../../services/s3.services"
+} from "../Utils/PurchaseHelper"
+import { getSignedUrlForKey } from "../../../services/s3.services"
 
 const router = Router()
 

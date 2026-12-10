@@ -2,9 +2,9 @@ import express from "express"
 import crypto from "crypto"
 import multer from "multer"
 import path from "path"
-import { pool } from "../../db"
-import { requireAppRole } from "../../middleware/auth"
-import { deleteObjectFromS3, getSignedUrlForKey, uploadBufferToS3 } from "../../services/s3.services"
+import { pool } from "../../../db"
+import { requireAppRole } from "../../../middleware/auth"
+import { deleteObjectFromS3, getSignedUrlForKey, uploadBufferToS3 } from "../../../services/s3.services"
 
 const router = express.Router()
 

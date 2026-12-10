@@ -22,7 +22,7 @@ import lossesTrackingRoute from "./lossesTrackingRoute";
 import otherCostsEntryRoute from "./otherCostsEntry";
 import pictureTransferRoute from "./PictureTransfer/PictureTransfer";
 import qualityPicturesRoute from "./PictureTransfer/QualityPictures";
-import buyingRoute from "./Portal/BuyingRoute";
+import buyingRoute from "./Portal/Buyer/BuyingRoute";
 import fileTransferRoute, {
   shortFileTransferRouter,
 } from "./Portal/FileTransfer";
@@ -32,13 +32,13 @@ import workersNotesRoute from "./Portal/WorkerNotes";
 
 
 import portalRoute from "./Portal/Portal";
-import purchaseDraftsRoute from "./Portal/PurchaseDrafts";
-import purchaseJournalRoute from "./Portal/PurchaseJournal";
-import purchaseRequestRoute from "./Portal/PurchaseRequest";
-import receiptVoucherRoute from "./Portal/ReceiptVoucherRoute";
+import purchaseDraftsRoute from "./Portal/Buyer/PurchaseDrafts";
+import purchaseJournalRoute from "./Portal/Buyer/PurchaseJournal";
+import purchaseRequestRoute from "./Portal/Buyer/PurchaseRequest";
+import receiptVoucherRoute from "./Portal/Buyer/ReceiptVoucherRoute";
 import roomsRoute from "./Portal/RoomsRoute";
 import salesClientsRoute from "./Portal/SalesClientsRoute";
-import suppliersRoute from "./Portal/SuppliersRoute";
+import suppliersRoute from "./Portal/Buyer/SuppliersRoute";
 import visitorsInfoRoute from "./Portal/VisitorsInfo";
 import projectedRevenuesRoute from "./projectedRevenues.routes";
 import rateConverterRoute from "./rateConverter";

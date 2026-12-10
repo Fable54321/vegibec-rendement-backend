@@ -1,6 +1,6 @@
 import { Router } from "express"
-import { pool } from "../../db"
-import { actionPurchaseRequestLimiter } from "./Utils/purchaseRequestLimiters"
+import { pool } from "../../../db"
+import { actionPurchaseRequestLimiter } from "../Utils/purchaseRequestLimiters"
 
 const router = Router()
 
