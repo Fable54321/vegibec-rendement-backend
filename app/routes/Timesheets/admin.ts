@@ -27,6 +27,7 @@ router.get("/users/with-worksheet", requireAppRole("time", ["admin", "user", "gu
         u.name,
         u.surname,
         u.is_active,
+        u.is_temporary_worker,
         u.uses_worksheet,
         COALESCE(
           json_agg(
