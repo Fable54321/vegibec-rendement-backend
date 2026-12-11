@@ -1709,7 +1709,8 @@ export const buildBuyerPriceConfirmedEmailHtml = (
 
 export const buildBuyerDecisionEmail = (
   request: PurchaseRequestEmailData,
-  finalRequestUrl?: string | null
+  finalRequestUrl?: string | null,
+  directApproval = false
 ) => {
   const approved = request.status === "ready_to_purchase"
   const displayRequestNumber = getPurchaseRequestDisplayNumber(request)
@@ -1717,7 +1718,9 @@ export const buildBuyerDecisionEmail = (
   const confirmedTotal = getConfirmedItemsTotal(request)
 
   const firstLine = approved
-    ? `${PURCHASE_BUYER_NAME} - demande d'achat #${displayRequestNumber} approuvée par ${PURCHASE_ADMIN_NAME} et prête à être achetée`
+    ? directApproval
+      ? `La demande d'achat #${displayRequestNumber} a été approuvée directement et est prête à être achetée`
+      : `${PURCHASE_BUYER_NAME} - demande d'achat #${displayRequestNumber} approuvée par ${PURCHASE_ADMIN_NAME} et prête à être achetée`
     : `Demande d'achat #${displayRequestNumber} refusée par ${PURCHASE_ADMIN_NAME}`
 
   return `
@@ -1772,7 +1775,8 @@ ${
 
 export const buildBuyerDecisionEmailHtml = (
   request: PurchaseRequestEmailData,
-  finalRequestUrl?: string | null
+  finalRequestUrl?: string | null,
+  directApproval = false
 ) => {
   const approved = request.status === "ready_to_purchase"
   const displayRequestNumber = getPurchaseRequestDisplayNumber(request)
@@ -1780,7 +1784,9 @@ export const buildBuyerDecisionEmailHtml = (
   const confirmedTotal = getConfirmedItemsTotal(request)
 
   const firstLine = approved
-    ? `${PURCHASE_BUYER_NAME} - demande d'achat #${displayRequestNumber} approuvée par ${PURCHASE_ADMIN_NAME} et prête à être achetée`
+    ? directApproval
+      ? `La demande d'achat #${displayRequestNumber} a été approuvée directement et est prête à être achetée`
+      : `${PURCHASE_BUYER_NAME} - demande d'achat #${displayRequestNumber} approuvée par ${PURCHASE_ADMIN_NAME} et prête à être achetée`
     : `Demande d'achat #${displayRequestNumber} refusée par ${PURCHASE_ADMIN_NAME}`
 
   const safeFinalRequestUrl = finalRequestUrl
@@ -1979,7 +1985,7 @@ IMPORTANT - APPROBATION DIRECTE
 Cette demande d'achat a été approuvée directement par ${approver}.
 Elle coutourne l'approbation de ${PURCHASE_ADMIN_NAME} et peut maintenant être achetée.
 
-${buildBuyerDecisionEmail(request, finalRequestUrl)}
+${buildBuyerDecisionEmail(request, finalRequestUrl, true)}
   `.trim()
 }
 
@@ -1999,7 +2005,7 @@ export const buildDirectApprovalBuyerDecisionEmailHtml = (
         Cette demande a été approuvée directement par ${escapeHtml(approver)} et peut maintenant être achetée.
       </p>
 
-      ${buildBuyerDecisionEmailHtml(request, finalRequestUrl)}
+      ${buildBuyerDecisionEmailHtml(request, finalRequestUrl, true)}
     </div>
   `.trim()
 }

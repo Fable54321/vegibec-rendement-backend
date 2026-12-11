@@ -2162,6 +2162,11 @@ router.patch(
       for (const item of cleanItems) {
         const itemId = Number(item.id ?? item.item_id)
 
+        const cleanDescription =
+          typeof item.description === "string" && item.description.trim()
+            ? item.description.trim()
+            : null
+
         const cleanConfirmedUnitPrice =
           item.buyer_confirmed_unit_price === "" ||
           item.buyer_confirmed_unit_price === undefined ||
@@ -2184,6 +2189,15 @@ router.patch(
           })
         }
 
+        if (cleanDescription && cleanDescription.length > 1000) {
+          await client.query("ROLLBACK")
+          transactionStarted = false
+
+          return res.status(400).json({
+            message: "La description de l'article est trop longue",
+          })
+        }
+
         if (
           cleanConfirmedUnitPrice !== null &&
           (!Number.isFinite(cleanConfirmedUnitPrice) ||
@@ -2201,15 +2215,17 @@ router.patch(
           `
           UPDATE portal.purchase_request_items
           SET
-            buyer_confirmed_unit_price = $1,
-            buyer_confirmed_supplier = $2,
-            status = $3,
+            description = COALESCE($1, description),
+            buyer_confirmed_unit_price = $2,
+            buyer_confirmed_supplier = $3,
+            status = $4,
             updated_at = now()
-          WHERE id = $4
-            AND purchase_request_id = $5
+          WHERE id = $5
+            AND purchase_request_id = $6
           RETURNING *
           `,
           [
+            cleanDescription,
             cleanConfirmedUnitPrice,
             cleanConfirmedSupplier,
             newStatus,
