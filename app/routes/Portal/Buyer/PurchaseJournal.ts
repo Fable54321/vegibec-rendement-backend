@@ -1,7 +1,7 @@
-import { Router } from "express"
-import type { Request } from "express"
-import type { PoolClient } from "pg"
-import { pool } from "../../../db"
+import { Router } from "express";
+import type { Request } from "express";
+import type { PoolClient } from "pg";
+import { pool } from "../../../db";
 import {
   getPurchaseRequestStatusLabel,
   createBuyerValidationToken,
@@ -12,44 +12,52 @@ import {
   buildAdminApprovalUrl,
   buildFinalPurchaseRequestUrl,
   buildReceiptVoucherUrl,
-} from "../Utils/PurchaseHelper"
-import { actionPurchaseRequestLimiter } from "../Utils/purchaseRequestLimiters"
-import { getSignedUrlForKey } from "../../../services/s3.services"
+} from "../Utils/PurchaseHelper";
+import { actionPurchaseRequestLimiter } from "../Utils/purchaseRequestLimiters";
+import { getSignedUrlForKey } from "../../../services/s3.services";
 
-const router = Router()
+const router = Router();
 
-let recurringColumnsReady: Promise<void> | null = null
+let recurringColumnsReady: Promise<void> | null = null;
 function ensureRecurringColumns() {
-  recurringColumnsReady ??= pool.query(`
+  recurringColumnsReady ??= pool
+    .query(
+      `
     ALTER TABLE portal.purchase_requests
       ADD COLUMN IF NOT EXISTS is_recurring boolean NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS recurring_source_request_id bigint NULL
         REFERENCES portal.purchase_requests(id) ON DELETE SET NULL
-  `).then(() => undefined)
-  return recurringColumnsReady
+  `,
+    )
+    .then(() => undefined);
+  return recurringColumnsReady;
 }
 
-let manualStatusColumnsReady: Promise<void> | null = null
+let manualStatusColumnsReady: Promise<void> | null = null;
 function ensureManualStatusColumns() {
-  manualStatusColumnsReady ??= pool.query(`
+  manualStatusColumnsReady ??= pool
+    .query(
+      `
     ALTER TABLE portal.purchase_requests
       ADD COLUMN IF NOT EXISTS completed_at timestamptz NULL,
       ADD COLUMN IF NOT EXISTS completed_by_name text NULL,
       ADD COLUMN IF NOT EXISTS completed_by_email text NULL,
       ADD COLUMN IF NOT EXISTS completion_reason text NULL
-  `).then(() => undefined)
-  return manualStatusColumnsReady
+  `,
+    )
+    .then(() => undefined);
+  return manualStatusColumnsReady;
 }
 
 function cleanRecurringText(value: unknown) {
-  if (typeof value !== "string") return null
-  const cleaned = value.trim()
-  return cleaned || null
+  if (typeof value !== "string") return null;
+  const cleaned = value.trim();
+  return cleaned || null;
 }
 
 function cleanRecurringNumber(value: unknown) {
-  const number = Number(value)
-  return Number.isFinite(number) && number >= 0 ? number : null
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
 type PurchaseRequestStatus =
@@ -64,14 +72,9 @@ type PurchaseRequestStatus =
   | "partially_received"
   | "received"
   | "completed"
-  | "cancelled"
+  | "cancelled";
 
-
-
-function getAvailableAction(
-  status: PurchaseRequestStatus,
-  id: number,
-) {
+function getAvailableAction(status: PurchaseRequestStatus, id: number) {
   switch (status) {
     case "pending_buyer_validation":
       return {
@@ -79,7 +82,7 @@ function getAvailableAction(
         href: `/purchase-journal/${id}/action-link`,
         kind: "buyer_validation",
         disabled: false,
-      }
+      };
 
     case "needs_requester_info":
       return {
@@ -87,7 +90,7 @@ function getAvailableAction(
         href: `/purchase-journal/${id}/action-link`,
         kind: "requester_info",
         disabled: false,
-      }
+      };
 
     case "pending_admin_approval":
       return {
@@ -95,7 +98,7 @@ function getAvailableAction(
         href: `/purchase-journal/${id}/action-link`,
         kind: "admin_decision",
         disabled: false,
-      }
+      };
 
     case "admin_on_wait":
       return {
@@ -103,23 +106,23 @@ function getAvailableAction(
         href: `/purchase-journal/${id}/action-link`,
         kind: "admin_on_wait",
         disabled: true,
-      }
+      };
 
-   case "ready_to_purchase":
-  return {
-    label: "Acheter",
-    href: `/purchase-journal/${id}/action-link`,
-    kind: "purchase",
-    disabled: false,
-  }
+    case "ready_to_purchase":
+      return {
+        label: "Acheter",
+        href: `/purchase-journal/${id}/action-link`,
+        kind: "purchase",
+        disabled: false,
+      };
 
-  case "partially_purchased":
-  return {
-    label: "Continuer l'achat",
-    href: `/purchase-journal/${id}/action-link`,
-    kind: "purchase",
-    disabled: false,
-  }
+    case "partially_purchased":
+      return {
+        label: "Continuer l'achat",
+        href: `/purchase-journal/${id}/action-link`,
+        kind: "purchase",
+        disabled: false,
+      };
 
     case "purchased":
     case "partially_received":
@@ -128,7 +131,7 @@ function getAvailableAction(
         href: `/purchase-journal/${id}/action-link`,
         kind: "receipt_voucher",
         disabled: false,
-      }
+      };
 
     case "received":
       return {
@@ -136,7 +139,7 @@ function getAvailableAction(
         href: `/purchase-journal/${id}`,
         kind: "view_receipt_vouchers",
         disabled: false,
-      }
+      };
 
     case "completed":
       return {
@@ -144,7 +147,7 @@ function getAvailableAction(
         href: `/purchase-journal/${id}`,
         kind: "completed",
         disabled: false,
-      }
+      };
 
     case "rejected":
       return {
@@ -152,15 +155,15 @@ function getAvailableAction(
         href: `/purchase-journal/${id}`,
         kind: "rejected",
         disabled: false,
-      }
+      };
 
     case "cancelled":
-  return {
-    label: "Voir la raison",
-    href: `/purchase-journal/${id}`,
-    kind: "view_cancellation_reason",
-    disabled: false,
-  }
+      return {
+        label: "Voir la raison",
+        href: `/purchase-journal/${id}`,
+        kind: "view_cancellation_reason",
+        disabled: false,
+      };
 
     default:
       return {
@@ -168,89 +171,98 @@ function getAvailableAction(
         href: `/purchase-journal/${id}`,
         kind: "view",
         disabled: false,
-      }
+      };
   }
 }
 
-function buildPurchaseOrderPdfUrl(purchaseOrderId: number, language: "fr" | "en" = "fr") {
-  return `/buying/purchase-orders/${purchaseOrderId}/pdf?lang=${language}`
+function buildPurchaseOrderPdfUrl(
+  purchaseOrderId: number,
+  language: "fr" | "en" = "fr",
+) {
+  return `/buying/purchase-orders/${purchaseOrderId}/pdf?lang=${language}`;
 }
 
-function buildPurchaseOrderPdfDownloadUrl(purchaseOrderId: number, language: "fr" | "en" = "fr") {
-  return `/buying/purchase-orders/${purchaseOrderId}/pdf?lang=${language}&download=1`
+function buildPurchaseOrderPdfDownloadUrl(
+  purchaseOrderId: number,
+  language: "fr" | "en" = "fr",
+) {
+  return `/buying/purchase-orders/${purchaseOrderId}/pdf?lang=${language}&download=1`;
 }
 
 function buildReceiptVoucherPdfUrl(receiptVoucherId: number) {
-  return `/receipt-vouchers/${receiptVoucherId}/pdf`
+  return `/receipt-vouchers/${receiptVoucherId}/pdf`;
 }
 
 function buildReceiptVoucherPdfDownloadUrl(receiptVoucherId: number) {
-  return `/receipt-vouchers/${receiptVoucherId}/pdf?download=1`
+  return `/receipt-vouchers/${receiptVoucherId}/pdf?download=1`;
 }
 
-function createPurchaseOrderPdfFilename(reference: string, language: "fr" | "en" = "fr") {
-  const safeReference = reference.replace(/[^a-zA-Z0-9_-]/g, "-")
+function createPurchaseOrderPdfFilename(
+  reference: string,
+  language: "fr" | "en" = "fr",
+) {
+  const safeReference = reference.replace(/[^a-zA-Z0-9_-]/g, "-");
 
-  return `${language === "en" ? "purchase-order" : "bon-commande"}-${safeReference}.pdf`
+  return `${language === "en" ? "purchase-order" : "bon-commande"}-${safeReference}.pdf`;
 }
 
 function createPdfDownloadDisposition(filename: string) {
-  return `attachment; filename="${filename}"`
+  return `attachment; filename="${filename}"`;
 }
 
 function createPdfPreviewDisposition(filename: string) {
-  return `inline; filename="${filename}"`
+  return `inline; filename="${filename}"`;
 }
 
 type PurchaseOrderPdfLink = {
-  key: string | null
-  language: "fr" | "en"
-  preview_url: string
-  download_url: string
-}
+  key: string | null;
+  language: "fr" | "en";
+  preview_url: string;
+  download_url: string;
+};
 
 type ReceiptVoucherPdfLink = {
-  key: string | null
-  preview_url: string
-  download_url: string
-}
+  key: string | null;
+  preview_url: string;
+  download_url: string;
+};
 
 function getPurchaseOrderPdfKeys(value: unknown) {
-  if (!value) return []
+  if (!value) return [];
 
   if (Array.isArray(value)) {
     return value.filter(
       (key): key is string => typeof key === "string" && key.length > 0,
-    )
+    );
   }
 
   if (typeof value === "string") {
-    return value ? [value] : []
+    return value ? [value] : [];
   }
 
-  return []
+  return [];
 }
 
 function getReceiptVoucherPdfKeys(value: unknown) {
-  if (!value) return []
+  if (!value) return [];
 
   if (Array.isArray(value)) {
     return value.filter(
       (key): key is string => typeof key === "string" && key.length > 0,
-    )
+    );
   }
 
   if (typeof value === "string") {
-    return value ? [value] : []
+    return value ? [value] : [];
   }
 
-  return []
+  return [];
 }
 
 async function getPurchaseOrderPdfLinks(po: {
-  id: number
-  purchase_order_reference: string
-  purchase_document_keys?: unknown
+  id: number;
+  purchase_order_reference: string;
+  purchase_document_keys?: unknown;
 }): Promise<PurchaseOrderPdfLink[]> {
   // Use the generation endpoint so saved order data and the current template
   // are always reflected, including fields added after an S3 PDF was created.
@@ -259,17 +271,16 @@ async function getPurchaseOrderPdfLinks(po: {
     language,
     preview_url: buildPurchaseOrderPdfUrl(po.id, language),
     download_url: buildPurchaseOrderPdfDownloadUrl(po.id, language),
-  }))
-
+  }));
 }
 
 async function getReceiptVoucherPdfLinks(receiptVoucher: {
-  id: number
-  receipt_voucher_reference: string
-  receipt_document_keys?: unknown
+  id: number;
+  receipt_voucher_reference: string;
+  receipt_document_keys?: unknown;
 }): Promise<ReceiptVoucherPdfLink[]> {
   // Regenerate from current voucher data instead of serving a stale stored PDF.
-  const keys: string[] = []
+  const keys: string[] = [];
 
   if (keys.length === 0) {
     return [
@@ -278,14 +289,14 @@ async function getReceiptVoucherPdfLinks(receiptVoucher: {
         preview_url: buildReceiptVoucherPdfUrl(receiptVoucher.id),
         download_url: buildReceiptVoucherPdfDownloadUrl(receiptVoucher.id),
       },
-    ]
+    ];
   }
 
   const safeReference = receiptVoucher.receipt_voucher_reference.replace(
     /[^a-zA-Z0-9_-]/g,
     "-",
-  )
-  const filename = `bon-reception-${safeReference}.pdf`
+  );
+  const filename = `bon-reception-${safeReference}.pdf`;
 
   return Promise.all(
     keys.map(async (key) => ({
@@ -301,7 +312,7 @@ async function getReceiptVoucherPdfLinks(receiptVoucher: {
         responseContentType: "application/pdf",
       }),
     })),
-  )
+  );
 }
 
 async function buildCurrentActionLink(
@@ -312,18 +323,18 @@ async function buildCurrentActionLink(
 ) {
   switch (status) {
     case "pending_buyer_validation": {
-      const token = await createBuyerValidationToken(client, purchaseRequestId)
+      const token = await createBuyerValidationToken(client, purchaseRequestId);
 
-      return buildBuyerValidationUrl(req, purchaseRequestId, token)
+      return buildBuyerValidationUrl(req, purchaseRequestId, token);
     }
 
     case "pending_admin_approval": {
       const token = await getOrCreateActiveAdminApprovalToken(
         client,
         purchaseRequestId,
-      )
+      );
 
-      return buildAdminApprovalUrl(req, purchaseRequestId, token)
+      return buildAdminApprovalUrl(req, purchaseRequestId, token);
     }
 
     case "ready_to_purchase":
@@ -331,9 +342,9 @@ async function buildCurrentActionLink(
       const token = await getOrCreateActivePurchaseToken(
         client,
         purchaseRequestId,
-      )
+      );
 
-      return buildFinalPurchaseRequestUrl(req, purchaseRequestId, token)
+      return buildFinalPurchaseRequestUrl(req, purchaseRequestId, token);
     }
 
     case "purchased":
@@ -341,26 +352,26 @@ async function buildCurrentActionLink(
       const token = await getOrCreateActiveReceiptVoucherToken(
         client,
         purchaseRequestId,
-      )
+      );
 
-      return buildReceiptVoucherUrl(req, purchaseRequestId, token)
+      return buildReceiptVoucherUrl(req, purchaseRequestId, token);
     }
 
     default:
-      return buildFinalPurchaseRequestUrl(req, purchaseRequestId)
+      return buildFinalPurchaseRequestUrl(req, purchaseRequestId);
   }
 }
 
 function cleanEmail(value: unknown) {
-  return typeof value === "string" ? value.trim().toLowerCase() : ""
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
 function isValidEmail(value: string) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
 function isValidDateOnly(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
 function getDelegationSelectSql(whereClause: string) {
@@ -384,22 +395,22 @@ function getDelegationSelectSql(whereClause: string) {
     LEFT JOIN public.users delegate_user
       ON delegate_user.id = ped.delegate_user_id
     ${whereClause}
-  `
+  `;
 }
 
 router.get("/", async (req, res) => {
   try {
-    await ensureRecurringColumns()
-    await ensureManualStatusColumns()
+    await ensureRecurringColumns();
+    await ensureManualStatusColumns();
 
-    const { status } = req.query
+    const { status } = req.query;
 
-    const params: unknown[] = []
-    let whereClause = ""
+    const params: unknown[] = [];
+    let whereClause = "";
 
     if (typeof status === "string" && status.trim()) {
-      params.push(status.trim())
-      whereClause = `WHERE pr.status = $1`
+      params.push(status.trim());
+      whereClause = `WHERE pr.status = $1`;
     }
 
     const result = await pool.query(
@@ -488,14 +499,15 @@ router.get("/", async (req, res) => {
           ) AS item_descriptions,
 
           JSON_AGG(
-            JSON_BUILD_OBJECT(
-              'id', id,
-              'description', description,
-              'quantity', quantity,
-              'quantity_format', quantity_format
-            )
-            ORDER BY item_index ASC, id ASC
-          ) AS items,
+  JSON_BUILD_OBJECT(
+    'id', id,
+    'item_id', item_id,
+    'description', description,
+    'quantity', quantity,
+    'quantity_format', quantity_format
+  )
+  ORDER BY item_index ASC, id ASC
+) AS items,
 
           COALESCE(
             SUM(requested_total_price),
@@ -635,46 +647,40 @@ router.get("/", async (req, res) => {
       ORDER BY pr.created_at DESC
       `,
       params,
-    )
+    );
 
     const rows = result.rows.map((row) => {
-      const purchaseOrderCount = Number(row.purchase_order_count || 0)
-      const buyerConfirmedTotal = Number(row.buyer_confirmed_total_price || 0)
-      const requestedTotal = Number(row.requested_total_price || 0)
-      const actualPurchasedTotal = Number(row.actual_purchased_total_price || 0)
+      const purchaseOrderCount = Number(row.purchase_order_count || 0);
+      const buyerConfirmedTotal = Number(row.buyer_confirmed_total_price || 0);
+      const requestedTotal = Number(row.requested_total_price || 0);
+      const actualPurchasedTotal = Number(
+        row.actual_purchased_total_price || 0,
+      );
 
-      const requestedTotalQuantity = Number(
-        row.requested_total_quantity || 0,
-      )
+      const requestedTotalQuantity = Number(row.requested_total_quantity || 0);
 
-      const purchasedTotalQuantity = Number(
-        row.purchased_total_quantity || 0,
-      )
+      const purchasedTotalQuantity = Number(row.purchased_total_quantity || 0);
 
-      const orderedTotalQuantity = Number(
-        row.ordered_total_quantity || 0,
-      )
+      const orderedTotalQuantity = Number(row.ordered_total_quantity || 0);
 
-      const receivedTotalQuantity = Number(
-        row.received_total_quantity || 0,
-      )
+      const receivedTotalQuantity = Number(row.received_total_quantity || 0);
 
-      const hasPurchaseOrders = purchaseOrderCount > 0
-      const hasBuyerConfirmedPrice = buyerConfirmedTotal > 0
+      const hasPurchaseOrders = purchaseOrderCount > 0;
+      const hasBuyerConfirmedPrice = buyerConfirmedTotal > 0;
 
       const displayTotalPrice = hasPurchaseOrders
         ? actualPurchasedTotal
         : hasBuyerConfirmedPrice
           ? buyerConfirmedTotal
-          : requestedTotal
+          : requestedTotal;
 
       const displayTotalPriceSource = hasPurchaseOrders
         ? "actual_purchased"
         : hasBuyerConfirmedPrice
           ? "buyer_confirmed"
-          : "requester_estimated"
+          : "requester_estimated";
 
-      const isDirectOrder = Boolean(row.is_direct_order)
+      const isDirectOrder = Boolean(row.is_direct_order);
 
       return {
         ...row,
@@ -683,9 +689,7 @@ router.get("/", async (req, res) => {
 
         is_direct_order: isDirectOrder,
 
-        request_origin: isDirectOrder
-          ? "direct_order"
-          : "request",
+        request_origin: isDirectOrder ? "direct_order" : "request",
 
         requester_display: isDirectOrder
           ? "Commande directe"
@@ -697,15 +701,11 @@ router.get("/", async (req, res) => {
           ? row.item_descriptions.filter(Boolean)
           : [],
 
-        items: Array.isArray(row.items)
-          ? row.items
-          : [],
+        items: Array.isArray(row.items) ? row.items : [],
 
         purchase_order_count: purchaseOrderCount,
 
-        receipt_voucher_count: Number(
-          row.receipt_voucher_count || 0,
-        ),
+        receipt_voucher_count: Number(row.receipt_voucher_count || 0),
 
         requested_total_quantity: requestedTotalQuantity,
 
@@ -756,75 +756,78 @@ router.get("/", async (req, res) => {
 
         status_label: getPurchaseRequestStatusLabel(row.status),
 
-        available_action: getAvailableAction(
-          row.status,
-          Number(row.id),
-        ),
-      }
-    })
+        available_action: getAvailableAction(row.status, Number(row.id)),
+      };
+    });
 
-    return res.json(rows)
+    return res.json(rows);
   } catch (error) {
-    console.error("Purchase journal list error:", error)
+    console.error("Purchase journal list error:", error);
 
     return res.status(500).json({
       message: "Unable to load purchase journal",
-    })
+    });
   }
-})
+});
 
 router.patch("/:id/recurring", async (req, res) => {
   try {
-    await ensureRecurringColumns()
-    const id = Number(req.params.id)
-    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: "Invalid purchase request id" })
-    const result = await pool.query(`UPDATE portal.purchase_requests SET is_recurring = $2, updated_at = now() WHERE id = $1 RETURNING id, is_recurring`, [id, Boolean(req.body?.is_recurring)])
-    if (!result.rows[0]) return res.status(404).json({ message: "Purchase request not found" })
-    return res.json(result.rows[0])
+    await ensureRecurringColumns();
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0)
+      return res.status(400).json({ message: "Invalid purchase request id" });
+    const result = await pool.query(
+      `UPDATE portal.purchase_requests SET is_recurring = $2, updated_at = now() WHERE id = $1 RETURNING id, is_recurring`,
+      [id, Boolean(req.body?.is_recurring)],
+    );
+    if (!result.rows[0])
+      return res.status(404).json({ message: "Purchase request not found" });
+    return res.json(result.rows[0]);
   } catch (error) {
-    console.error("Recurring purchase request update error:", error)
-    return res.status(500).json({ message: "Unable to update recurring purchase request" })
+    console.error("Recurring purchase request update error:", error);
+    return res
+      .status(500)
+      .json({ message: "Unable to update recurring purchase request" });
   }
-})
+});
 
 router.patch("/:id/status", async (req, res) => {
-  const client = await pool.connect()
-  let transactionStarted = false
+  const client = await pool.connect();
+  let transactionStarted = false;
 
   try {
     if (!req.user) {
-      return res.status(401).json({ message: "Not authenticated" })
+      return res.status(401).json({ message: "Not authenticated" });
     }
 
-    await ensureManualStatusColumns()
+    await ensureManualStatusColumns();
 
-    const purchaseRequestId = Number(req.params.id)
-    const status = req.body?.status
+    const purchaseRequestId = Number(req.params.id);
+    const status = req.body?.status;
     const cancellationReason =
       typeof req.body?.cancellation_reason === "string"
         ? req.body.cancellation_reason.trim()
-        : ""
+        : "";
     const completionReason =
       typeof req.body?.completion_reason === "string"
         ? req.body.completion_reason.trim()
-        : ""
+        : "";
 
     if (!Number.isInteger(purchaseRequestId) || purchaseRequestId <= 0) {
-      return res.status(400).json({ message: "Invalid purchase request id" })
+      return res.status(400).json({ message: "Invalid purchase request id" });
     }
 
     // Workflow statuses are normally derived from buyer, approval, purchase,
     // and receipt actions. The journal only permits explicit terminal states.
     if (status !== "cancelled" && status !== "completed") {
       return res.status(400).json({
-        message: "Only cancellation or completion can be set manually from the journal",
-      })
+        message:
+          "Only cancellation or completion can be set manually from the journal",
+      });
     }
 
-   
-
-    await client.query("BEGIN")
-    transactionStarted = true
+    await client.query("BEGIN");
+    transactionStarted = true;
 
     const requestResult = await client.query(
       `
@@ -834,12 +837,12 @@ router.patch("/:id/status", async (req, res) => {
       FOR UPDATE
       `,
       [purchaseRequestId],
-    )
+    );
 
     if (requestResult.rows.length === 0) {
-      await client.query("ROLLBACK")
-      transactionStarted = false
-      return res.status(404).json({ message: "Purchase request not found" })
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return res.status(404).json({ message: "Purchase request not found" });
     }
 
     if (
@@ -847,11 +850,11 @@ router.patch("/:id/status", async (req, res) => {
         requestResult.rows[0].status,
       )
     ) {
-      await client.query("ROLLBACK")
-      transactionStarted = false
+      await client.query("ROLLBACK");
+      transactionStarted = false;
       return res.status(409).json({
         message: "This purchase request is already closed",
-      })
+      });
     }
 
     const userResult = await client.query(
@@ -862,16 +865,17 @@ router.patch("/:id/status", async (req, res) => {
       LIMIT 1
       `,
       [req.user.id],
-    )
-    const user = userResult.rows[0]
+    );
+    const user = userResult.rows[0];
     const changedByName =
       [user?.name, user?.surname].filter(Boolean).join(" ").trim() ||
-      req.user.username
-    const changedByEmail = user?.email ?? null
+      req.user.username;
+    const changedByEmail = user?.email ?? null;
 
-    const updateResult = status === "completed"
-      ? await client.query(
-        `
+    const updateResult =
+      status === "completed"
+        ? await client.query(
+            `
         UPDATE portal.purchase_requests
         SET
           status = 'completed',
@@ -893,10 +897,15 @@ router.patch("/:id/status", async (req, res) => {
           completed_by_email,
           completion_reason
         `,
-        [purchaseRequestId, changedByName, changedByEmail, completionReason],
-      )
-      : await client.query(
-        `
+            [
+              purchaseRequestId,
+              changedByName,
+              changedByEmail,
+              completionReason,
+            ],
+          )
+        : await client.query(
+            `
         UPDATE portal.purchase_requests
         SET
           status = 'cancelled',
@@ -918,14 +927,20 @@ router.patch("/:id/status", async (req, res) => {
           completed_by_email,
           completion_reason
         `,
-        [purchaseRequestId, changedByName, changedByEmail, cancellationReason],
-      )
+            [
+              purchaseRequestId,
+              changedByName,
+              changedByEmail,
+              cancellationReason,
+            ],
+          );
 
     // Preserve items that already belong to a purchase order, while closing
     // every unpurchased item so it cannot reappear in an active buying flow.
-    const closedItemReason = status === "completed"
-      ? completionReason || "Demande terminée manuellement"
-      : cancellationReason
+    const closedItemReason =
+      status === "completed"
+        ? completionReason || "Demande terminée manuellement"
+        : cancellationReason;
     await client.query(
       `
       UPDATE portal.purchase_request_items
@@ -942,39 +957,39 @@ router.patch("/:id/status", async (req, res) => {
         )
       `,
       [purchaseRequestId, closedItemReason],
-    )
+    );
 
-    await client.query("COMMIT")
-    transactionStarted = false
+    await client.query("COMMIT");
+    transactionStarted = false;
 
-    const updatedRequest = updateResult.rows[0]
+    const updatedRequest = updateResult.rows[0];
     return res.json({
       ...updatedRequest,
       available_action: getAvailableAction(
         updatedRequest.status,
         purchaseRequestId,
       ),
-    })
+    });
   } catch (error) {
-    if (transactionStarted) await client.query("ROLLBACK")
-    console.error("Purchase journal status update error:", error)
+    if (transactionStarted) await client.query("ROLLBACK");
+    console.error("Purchase journal status update error:", error);
     return res.status(500).json({
       message: "Unable to update purchase request status",
-    })
+    });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
 router.patch(
   "/:id/items/:requestItemId/inventory-item",
   actionPurchaseRequestLimiter,
   async (req, res) => {
     try {
-      const purchaseRequestId = Number(req.params.id)
-      const requestItemId = Number(req.params.requestItemId)
+      const purchaseRequestId = Number(req.params.id);
+      const requestItemId = Number(req.params.requestItemId);
 
-      const { item_id } = req.body ?? {}
+      const { item_id } = req.body ?? {};
 
       if (
         !Number.isSafeInteger(purchaseRequestId) ||
@@ -984,20 +999,16 @@ router.patch(
       ) {
         return res.status(400).json({
           message: "Demande ou article invalide",
-        })
+        });
       }
 
       if (
         item_id !== null &&
-        (
-          !Number.isInteger(item_id) ||
-          item_id <= 0 ||
-          item_id > 2147483647
-        )
+        (!Number.isInteger(item_id) || item_id <= 0 || item_id > 2147483647)
       ) {
         return res.status(400).json({
           message: "Article d'inventaire invalide",
-        })
+        });
       }
 
       const result = await pool.query(
@@ -1018,95 +1029,126 @@ router.patch(
           )
         RETURNING *
         `,
-        [
-          requestItemId,
-          purchaseRequestId,
-          item_id,
-        ]
-      )
+        [requestItemId, purchaseRequestId, item_id],
+      );
 
       if (result.rows.length === 0) {
         return res.status(404).json({
           message: "Article de la demande ou de l'inventaire introuvable",
-        })
+        });
       }
 
-      return res.json(result.rows[0])
+      return res.json(result.rows[0]);
     } catch (error) {
-      console.error("Error assigning inventory item:", error)
+      console.error("Error assigning inventory item:", error);
 
       return res.status(500).json({
         message: "Impossible d'attribuer l'article d'inventaire",
-      })
+      });
     }
-  }
-)
+  },
+);
 
 router.post("/direct-purchase-order", async (req, res) => {
-  const client = await pool.connect()
-  let transactionStarted = false
+  const client = await pool.connect();
+  let transactionStarted = false;
 
   try {
-    const items = Array.isArray(req.body?.items) ? req.body.items : []
-    const supplierName = cleanRecurringText(req.body?.supplier_name)
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const supplierName = cleanRecurringText(req.body?.supplier_name);
 
     if (!supplierName || items.length === 0) {
-      return res.status(400).json({ message: "A supplier and at least one item are required" })
+      return res
+        .status(400)
+        .json({ message: "A supplier and at least one item are required" });
     }
 
     const hasInvalidItem = items.some((item: any) => {
-      const quantity = cleanRecurringNumber(item.quantity)
-      return !cleanRecurringText(item.item_description) || quantity === null || quantity <= 0 || cleanRecurringNumber(item.ordered_unit_price) === null
-    })
+      const quantity = cleanRecurringNumber(item.quantity);
+      return (
+        !cleanRecurringText(item.item_description) ||
+        quantity === null ||
+        quantity <= 0 ||
+        cleanRecurringNumber(item.ordered_unit_price) === null
+      );
+    });
     if (hasInvalidItem) {
-      return res.status(400).json({ message: "Invalid purchase order item" })
+      return res.status(400).json({ message: "Invalid purchase order item" });
     }
 
-    await client.query("BEGIN")
-    transactionStarted = true
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('portal.purchase_requests.reference'))")
+    await client.query("BEGIN");
+    transactionStarted = true;
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('portal.purchase_requests.reference'))",
+    );
 
-    const next = await client.query(`SELECT portal.next_purchase_request_reference() AS reference`)
-    const reference = String(next.rows[0].reference)
-    const referenceParts = reference.match(/^req-(\d{2})-(\d{1,2})-(\d{2,})$/)
-    if (!referenceParts) throw new Error("Invalid generated purchase request reference")
+    const next = await client.query(
+      `SELECT portal.next_purchase_request_reference() AS reference`,
+    );
+    const reference = String(next.rows[0].reference);
+    const referenceParts = reference.match(/^req-(\d{2})-(\d{1,2})-(\d{2,})$/);
+    if (!referenceParts)
+      throw new Error("Invalid generated purchase request reference");
 
-    const year = 2000 + Number(referenceParts[1])
-    const month = Number(referenceParts[2])
-    const sequence = Number(referenceParts[3])
-    const buyerName = cleanRecurringText(req.body?.buyer_name) || "Acheteur Vegibec"
-    const buyerEmail = cleanRecurringText(req.body?.buyer_email)
+    const year = 2000 + Number(referenceParts[1]);
+    const month = Number(referenceParts[2]);
+    const sequence = Number(referenceParts[3]);
+    const buyerName =
+      cleanRecurringText(req.body?.buyer_name) || "Acheteur Vegibec";
+    const buyerEmail = cleanRecurringText(req.body?.buyer_email);
 
     const requestResult = await client.query(
-  `INSERT INTO portal.purchase_requests 
+      `INSERT INTO portal.purchase_requests 
     (request_reference, request_year, request_month, request_month_sequence, 
      requested_by, requester_email, urgency, status, buyer_user_id, 
      buyer_validated_at, buyer_email, admin_decision, admin_decision_at, purchased_at,
      is_direct_order) 
    VALUES ($1,$2,$3,$4,$5,$6,'normal','purchased',$7,now(),$6,'approved',now(),now(),TRUE) 
    RETURNING *`,
-  [reference, year, month, sequence, buyerName, buyerEmail, req.user?.id ?? null],
-)
-    const purchaseRequest = requestResult.rows[0]
-    const requestItemIds: number[] = []
+      [
+        reference,
+        year,
+        month,
+        sequence,
+        buyerName,
+        buyerEmail,
+        req.user?.id ?? null,
+      ],
+    );
+    const purchaseRequest = requestResult.rows[0];
+    const requestItemIds: number[] = [];
 
     for (let index = 0; index < items.length; index++) {
-      const item = items[index]
-      const description = cleanRecurringText(item.item_description)
-      const quantity = cleanRecurringNumber(item.quantity)
-      const unitPrice = cleanRecurringNumber(item.ordered_unit_price)
-      if (!description || quantity === null || quantity <= 0 || unitPrice === null) throw new Error("Invalid purchase order item")
+      const item = items[index];
+      const description = cleanRecurringText(item.item_description);
+      const quantity = cleanRecurringNumber(item.quantity);
+      const unitPrice = cleanRecurringNumber(item.ordered_unit_price);
+      if (
+        !description ||
+        quantity === null ||
+        quantity <= 0 ||
+        unitPrice === null
+      )
+        throw new Error("Invalid purchase order item");
       const inserted = await client.query(
         `INSERT INTO portal.purchase_request_items
           (purchase_request_id,item_index,description,quantity,quantity_format,
            requested_unit_price,buyer_confirmed_unit_price,buyer_confirmed_supplier,status)
          VALUES ($1,$2,$3,$4::numeric,$5,$6::numeric,$6::numeric,$7,'purchased') RETURNING id`,
-        [purchaseRequest.id, index, description, quantity, cleanRecurringText(item.ordered_unit), unitPrice, supplierName],
-      )
-      requestItemIds.push(Number(inserted.rows[0].id))
+        [
+          purchaseRequest.id,
+          index,
+          description,
+          quantity,
+          cleanRecurringText(item.ordered_unit),
+          unitPrice,
+          supplierName,
+        ],
+      );
+      requestItemIds.push(Number(inserted.rows[0].id));
     }
 
-    const orderReference = `bc-${referenceParts[1]}-${referenceParts[2]}-${referenceParts[3]}`
+    const orderReference = `bc-${referenceParts[1]}-${referenceParts[2]}-${referenceParts[3]}`;
     const orderResult = await client.query(
       `INSERT INTO portal.purchase_orders
         (purchase_request_id,purchase_order_reference,purchase_order_sequence,supplier_id,
@@ -1114,87 +1156,266 @@ router.post("/direct-purchase-order", async (req, res) => {
          purchased_at,supplier_reference,purchase_note,buyer_name,buyer_email,buyer_phone,
          requested_delivery_date,delivery_method,shipping_address_snapshot,currency_code,status)
        VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,COALESCE($9::timestamptz,now()),$10,$11,$12,$13,$14,$15,$16,$17,$18,'ordered') RETURNING *`,
-      [purchaseRequest.id, orderReference, sequence, req.body?.supplier_id || null, supplierName,
-       cleanRecurringText(req.body?.supplier_address_snapshot), cleanRecurringText(req.body?.supplier_phone),
-       req.user?.id ?? null, req.body?.ordered_at, cleanRecurringText(req.body?.supplier_reference),
-       cleanRecurringText(req.body?.purchase_note), buyerName, buyerEmail, cleanRecurringText(req.body?.buyer_phone),
-       req.body?.requested_delivery_date || null, cleanRecurringText(req.body?.delivery_method),
-       cleanRecurringText(req.body?.shipping_address_snapshot), cleanRecurringText(req.body?.currency_code) || "CAD"],
-    )
+      [
+        purchaseRequest.id,
+        orderReference,
+        sequence,
+        req.body?.supplier_id || null,
+        supplierName,
+        cleanRecurringText(req.body?.supplier_address_snapshot),
+        cleanRecurringText(req.body?.supplier_phone),
+        req.user?.id ?? null,
+        req.body?.ordered_at,
+        cleanRecurringText(req.body?.supplier_reference),
+        cleanRecurringText(req.body?.purchase_note),
+        buyerName,
+        buyerEmail,
+        cleanRecurringText(req.body?.buyer_phone),
+        req.body?.requested_delivery_date || null,
+        cleanRecurringText(req.body?.delivery_method),
+        cleanRecurringText(req.body?.shipping_address_snapshot),
+        cleanRecurringText(req.body?.currency_code) || "CAD",
+      ],
+    );
 
     for (let index = 0; index < items.length; index++) {
-      const item = items[index]
+      const item = items[index];
       await client.query(
         `INSERT INTO portal.purchase_order_items
           (purchase_order_id,purchase_request_item_id,ordered_quantity,final_unit_price,
            item_code,item_description,ordered_unit,location)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [orderResult.rows[0].id, requestItemIds[index], cleanRecurringNumber(item.quantity),
-         cleanRecurringNumber(item.ordered_unit_price), cleanRecurringText(item.item_code),
-         cleanRecurringText(item.item_description), cleanRecurringText(item.ordered_unit), cleanRecurringText(item.location)],
-      )
+        [
+          orderResult.rows[0].id,
+          requestItemIds[index],
+          cleanRecurringNumber(item.quantity),
+          cleanRecurringNumber(item.ordered_unit_price),
+          cleanRecurringText(item.item_code),
+          cleanRecurringText(item.item_description),
+          cleanRecurringText(item.ordered_unit),
+          cleanRecurringText(item.location),
+        ],
+      );
     }
 
-    await client.query("COMMIT")
-    transactionStarted = false
-    return res.status(201).json({ purchase_request: purchaseRequest, purchase_order: orderResult.rows[0] })
+    await client.query("COMMIT");
+    transactionStarted = false;
+    return res.status(201).json({
+      purchase_request: purchaseRequest,
+      purchase_order: orderResult.rows[0],
+    });
   } catch (error) {
-    if (transactionStarted) await client.query("ROLLBACK")
-    console.error("Direct purchase order creation error:", error)
-    return res.status(500).json({ message: "Unable to create direct purchase order" })
+    if (transactionStarted) await client.query("ROLLBACK");
+    console.error("Direct purchase order creation error:", error);
+    return res
+      .status(500)
+      .json({ message: "Unable to create direct purchase order" });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
 router.post("/:id/create-recurrence", async (req, res) => {
-  const client = await pool.connect()
-  let transactionStarted = false
+  const client = await pool.connect();
+  let transactionStarted = false;
   try {
-    await ensureRecurringColumns()
-    const sourceRequestId = Number(req.params.id)
-    const sourceOrderId = Number(req.body?.source_purchase_order_id)
-    const items = Array.isArray(req.body?.items) ? req.body.items : []
-    if (!Number.isInteger(sourceRequestId) || sourceRequestId <= 0 || !Number.isInteger(sourceOrderId) || sourceOrderId <= 0 || items.length === 0) {
-      return res.status(400).json({ message: "A source order and at least one item are required" })
+    await ensureRecurringColumns();
+    const sourceRequestId = Number(req.params.id);
+    const sourceOrderId = Number(req.body?.source_purchase_order_id);
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (
+      !Number.isInteger(sourceRequestId) ||
+      sourceRequestId <= 0 ||
+      !Number.isInteger(sourceOrderId) ||
+      sourceOrderId <= 0 ||
+      items.length === 0
+    ) {
+      return res
+        .status(400)
+        .json({ message: "A source order and at least one item are required" });
     }
-    await client.query("BEGIN"); transactionStarted = true
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('portal.purchase_requests.reference'))")
-    const source = await client.query(`SELECT * FROM portal.purchase_requests WHERE id = $1 AND is_recurring = true FOR UPDATE`, [sourceRequestId])
-    if (!source.rows[0]) { await client.query("ROLLBACK"); transactionStarted = false; return res.status(404).json({ message: "Recurring purchase request not found" }) }
-    const sourceOrder = await client.query(`SELECT * FROM portal.purchase_orders WHERE id = $1 AND purchase_request_id = $2`, [sourceOrderId, sourceRequestId])
-    if (!sourceOrder.rows[0]) { await client.query("ROLLBACK"); transactionStarted = false; return res.status(404).json({ message: "Source purchase order not found" }) }
+    await client.query("BEGIN");
+    transactionStarted = true;
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('portal.purchase_requests.reference'))",
+    );
+    const source = await client.query(
+      `SELECT * FROM portal.purchase_requests WHERE id = $1 AND is_recurring = true FOR UPDATE`,
+      [sourceRequestId],
+    );
+    if (!source.rows[0]) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return res
+        .status(404)
+        .json({ message: "Recurring purchase request not found" });
+    }
+    const sourceOrder = await client.query(
+      `SELECT * FROM portal.purchase_orders WHERE id = $1 AND purchase_request_id = $2`,
+      [sourceOrderId, sourceRequestId],
+    );
+    if (!sourceOrder.rows[0]) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return res
+        .status(404)
+        .json({ message: "Source purchase order not found" });
+    }
 
-    const next = await client.query(`SELECT portal.next_purchase_request_reference() AS reference`)
-    const reference = String(next.rows[0].reference)
-    const referenceParts = reference.match(/^req-(\d{2})-(\d{1,2})-(\d{2,})$/)
-    if (!referenceParts) throw new Error("Invalid generated purchase request reference")
-    const year = 2000 + Number(referenceParts[1]); const month = Number(referenceParts[2]); const sequence = Number(referenceParts[3])
-    const requestResult = await client.query(`INSERT INTO portal.purchase_requests (request_reference, request_year, request_month, request_month_sequence, requested_by, requester_email, urgency, needed_by_date, expected_date, status, is_recurring, recurring_source_request_id, buyer_user_id, buyer_validated_at, buyer_note, buyer_email, admin_user_id, admin_decision, admin_decision_at, admin_note, admin_email, purchased_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'purchased',true,$10,$11,now(),$12,$13,$14,'approved',now(),$15,$16,now()) RETURNING *`, [reference, year, month, sequence, source.rows[0].requested_by, source.rows[0].requester_email, source.rows[0].urgency, req.body?.needed_by_date || source.rows[0].needed_by_date, req.body?.requested_delivery_date || source.rows[0].expected_date, sourceRequestId, req.user?.id ?? source.rows[0].buyer_user_id, source.rows[0].buyer_note, req.body?.buyer_email || source.rows[0].buyer_email, source.rows[0].admin_user_id, source.rows[0].admin_note, source.rows[0].admin_email])
-    const newRequest = requestResult.rows[0]
-    const requestItemIds: number[] = []
+    const next = await client.query(
+      `SELECT portal.next_purchase_request_reference() AS reference`,
+    );
+    const reference = String(next.rows[0].reference);
+    const referenceParts = reference.match(/^req-(\d{2})-(\d{1,2})-(\d{2,})$/);
+    if (!referenceParts)
+      throw new Error("Invalid generated purchase request reference");
+    const year = 2000 + Number(referenceParts[1]);
+    const month = Number(referenceParts[2]);
+    const sequence = Number(referenceParts[3]);
+    const requestResult = await client.query(
+      `INSERT INTO portal.purchase_requests (request_reference, request_year, request_month, request_month_sequence, requested_by, requester_email, urgency, needed_by_date, expected_date, status, is_recurring, recurring_source_request_id, buyer_user_id, buyer_validated_at, buyer_note, buyer_email, admin_user_id, admin_decision, admin_decision_at, admin_note, admin_email, purchased_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'purchased',true,$10,$11,now(),$12,$13,$14,'approved',now(),$15,$16,now()) RETURNING *`,
+      [
+        reference,
+        year,
+        month,
+        sequence,
+        source.rows[0].requested_by,
+        source.rows[0].requester_email,
+        source.rows[0].urgency,
+        req.body?.needed_by_date || source.rows[0].needed_by_date,
+        req.body?.requested_delivery_date || source.rows[0].expected_date,
+        sourceRequestId,
+        req.user?.id ?? source.rows[0].buyer_user_id,
+        source.rows[0].buyer_note,
+        req.body?.buyer_email || source.rows[0].buyer_email,
+        source.rows[0].admin_user_id,
+        source.rows[0].admin_note,
+        source.rows[0].admin_email,
+      ],
+    );
+    const newRequest = requestResult.rows[0];
+    const requestItemIds: number[] = [];
+
     for (let index = 0; index < items.length; index++) {
-      const item = items[index]; const quantity = cleanRecurringNumber(item.quantity)
-      if (!cleanRecurringText(item.item_description) || quantity === null || quantity <= 0) throw new Error("Invalid recurring item")
-      const inserted = await client.query(`INSERT INTO portal.purchase_request_items (purchase_request_id,item_index,description,quantity,quantity_format,requested_unit_price,buyer_confirmed_unit_price,buyer_confirmed_supplier,status) VALUES ($1,$2,$3,$4::numeric,$5,$6::numeric,$6::numeric,$7,'purchased') RETURNING id`, [newRequest.id,index,cleanRecurringText(item.item_description),quantity,cleanRecurringText(item.ordered_unit),cleanRecurringNumber(item.ordered_unit_price),cleanRecurringText(req.body?.supplier_name)])
-      requestItemIds.push(Number(inserted.rows[0].id))
+      const item = items[index];
+      const quantity = cleanRecurringNumber(item.quantity);
+
+      if (
+        !cleanRecurringText(item.item_description) ||
+        quantity === null ||
+        quantity <= 0
+      ) {
+        throw new Error("Invalid recurring item");
+      }
+
+      const inventoryItemId = await validateInventoryItemId(
+        client,
+        item.inventory_item_id,
+      );
+
+      const inserted = await client.query(
+        `
+    INSERT INTO portal.purchase_request_items (
+      purchase_request_id,
+      item_index,
+      description,
+      quantity,
+      quantity_format,
+      requested_unit_price,
+      buyer_confirmed_unit_price,
+      buyer_confirmed_supplier,
+      status,
+      item_id
+    )
+    VALUES (
+      $1,
+      $2,
+      $3,
+      $4::numeric,
+      $5,
+      $6::numeric,
+      $6::numeric,
+      $7,
+      'purchased',
+      $8
+    )
+    RETURNING id
+    `,
+        [
+          newRequest.id,
+          index,
+          cleanRecurringText(item.item_description),
+          quantity,
+          cleanRecurringText(item.ordered_unit),
+          cleanRecurringNumber(item.ordered_unit_price),
+          cleanRecurringText(req.body?.supplier_name),
+          inventoryItemId,
+        ],
+      );
+
+      requestItemIds.push(Number(inserted.rows[0].id));
     }
-    const orderReference = `bc-${referenceParts[1]}-${referenceParts[2]}-${referenceParts[3]}`
-    const orderResult = await client.query(`INSERT INTO portal.purchase_orders (purchase_request_id,purchase_order_reference,purchase_order_sequence,supplier_id,supplier,supplier_name,supplier_address_snapshot,supplier_phone,purchased_by_user_id,purchased_at,supplier_reference,purchase_note,buyer_name,buyer_email,buyer_phone,requested_delivery_date,delivery_method,shipping_address_snapshot,currency_code,status) VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,COALESCE($9::timestamptz,now()),$10,$11,$12,$13,$14,$15,$16,$17,$18,'ordered') RETURNING *`, [newRequest.id,orderReference,sequence,req.body?.supplier_id || null,cleanRecurringText(req.body?.supplier_name),cleanRecurringText(req.body?.supplier_address_snapshot),cleanRecurringText(req.body?.supplier_phone),req.user?.id ?? null,req.body?.ordered_at,cleanRecurringText(req.body?.supplier_reference),cleanRecurringText(req.body?.purchase_note),cleanRecurringText(req.body?.buyer_name),cleanRecurringText(req.body?.buyer_email),cleanRecurringText(req.body?.buyer_phone),req.body?.requested_delivery_date || null,cleanRecurringText(req.body?.delivery_method),cleanRecurringText(req.body?.shipping_address_snapshot),cleanRecurringText(req.body?.currency_code) || "CAD"])
-    for (let index = 0; index < items.length; index++) { const item = items[index]; await client.query(`INSERT INTO portal.purchase_order_items (purchase_order_id,purchase_request_item_id,ordered_quantity,final_unit_price,item_code,item_description,ordered_unit,location) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [orderResult.rows[0].id,requestItemIds[index],cleanRecurringNumber(item.quantity),cleanRecurringNumber(item.ordered_unit_price),cleanRecurringText(item.item_code),cleanRecurringText(item.item_description),cleanRecurringText(item.ordered_unit),cleanRecurringText(item.location)]) }
-    await client.query("COMMIT"); transactionStarted = false
-    return res.status(201).json({ purchase_request: newRequest, purchase_order: orderResult.rows[0] })
+    const orderReference = `bc-${referenceParts[1]}-${referenceParts[2]}-${referenceParts[3]}`;
+    const orderResult = await client.query(
+      `INSERT INTO portal.purchase_orders (purchase_request_id,purchase_order_reference,purchase_order_sequence,supplier_id,supplier,supplier_name,supplier_address_snapshot,supplier_phone,purchased_by_user_id,purchased_at,supplier_reference,purchase_note,buyer_name,buyer_email,buyer_phone,requested_delivery_date,delivery_method,shipping_address_snapshot,currency_code,status) VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,COALESCE($9::timestamptz,now()),$10,$11,$12,$13,$14,$15,$16,$17,$18,'ordered') RETURNING *`,
+      [
+        newRequest.id,
+        orderReference,
+        sequence,
+        req.body?.supplier_id || null,
+        cleanRecurringText(req.body?.supplier_name),
+        cleanRecurringText(req.body?.supplier_address_snapshot),
+        cleanRecurringText(req.body?.supplier_phone),
+        req.user?.id ?? null,
+        req.body?.ordered_at,
+        cleanRecurringText(req.body?.supplier_reference),
+        cleanRecurringText(req.body?.purchase_note),
+        cleanRecurringText(req.body?.buyer_name),
+        cleanRecurringText(req.body?.buyer_email),
+        cleanRecurringText(req.body?.buyer_phone),
+        req.body?.requested_delivery_date || null,
+        cleanRecurringText(req.body?.delivery_method),
+        cleanRecurringText(req.body?.shipping_address_snapshot),
+        cleanRecurringText(req.body?.currency_code) || "CAD",
+      ],
+    );
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      await client.query(
+        `INSERT INTO portal.purchase_order_items (purchase_order_id,purchase_request_item_id,ordered_quantity,final_unit_price,item_code,item_description,ordered_unit,location) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [
+          orderResult.rows[0].id,
+          requestItemIds[index],
+          cleanRecurringNumber(item.quantity),
+          cleanRecurringNumber(item.ordered_unit_price),
+          cleanRecurringText(item.item_code),
+          cleanRecurringText(item.item_description),
+          cleanRecurringText(item.ordered_unit),
+          cleanRecurringText(item.location),
+        ],
+      );
+    }
+    await client.query("COMMIT");
+    transactionStarted = false;
+    return res.status(201).json({
+      purchase_request: newRequest,
+      purchase_order: orderResult.rows[0],
+    });
   } catch (error) {
-    if (transactionStarted) await client.query("ROLLBACK")
-    console.error("Recurring purchase order creation error:", error)
-    return res.status(500).json({ message: "Unable to create recurring purchase order" })
-  } finally { client.release() }
-})
+    if (transactionStarted) await client.query("ROLLBACK");
+    console.error("Recurring purchase order creation error:", error);
+    return res
+      .status(500)
+      .json({ message: "Unable to create recurring purchase order" });
+  } finally {
+    client.release();
+  }
+});
 
 router.get("/email-delegation", async (req, res) => {
   try {
     if (!req.user) {
-      return res.status(401).json({ message: "Not authenticated" })
+      return res.status(401).json({ message: "Not authenticated" });
     }
 
     const result = await pool.query(
@@ -1208,52 +1429,52 @@ router.get("/email-delegation", async (req, res) => {
       LIMIT 1
       `,
       [req.user.id],
-    )
+    );
 
     return res.json({
       delegation: result.rows[0] ?? null,
-    })
+    });
   } catch (error) {
-    console.error("Purchase email delegation load error:", error)
+    console.error("Purchase email delegation load error:", error);
 
     return res.status(500).json({
       message: "Unable to load purchase email delegation",
-    })
+    });
   }
-})
+});
 
 router.post("/email-delegation", async (req, res) => {
-  const client = await pool.connect()
+  const client = await pool.connect();
 
   try {
     if (!req.user) {
-      return res.status(401).json({ message: "Not authenticated" })
+      return res.status(401).json({ message: "Not authenticated" });
     }
 
-    const delegateEmail = cleanEmail(req.body?.delegate_email)
-    const startsOn = req.body?.starts_on
-    const endsOn = req.body?.ends_on
-    const sendCopyToBuyer = Boolean(req.body?.send_copy_to_buyer)
+    const delegateEmail = cleanEmail(req.body?.delegate_email);
+    const startsOn = req.body?.starts_on;
+    const endsOn = req.body?.ends_on;
+    const sendCopyToBuyer = Boolean(req.body?.send_copy_to_buyer);
 
     if (!isValidEmail(delegateEmail)) {
       return res.status(400).json({
         message: "Delegate email is invalid",
-      })
+      });
     }
 
     if (!isValidDateOnly(startsOn) || !isValidDateOnly(endsOn)) {
       return res.status(400).json({
         message: "Start and end dates are required",
-      })
+      });
     }
 
     if (startsOn > endsOn) {
       return res.status(400).json({
         message: "End date must be on or after start date",
-      })
+      });
     }
 
-    await client.query("BEGIN")
+    await client.query("BEGIN");
 
     const delegateUserResult = await client.query(
       `
@@ -1263,9 +1484,9 @@ router.post("/email-delegation", async (req, res) => {
       LIMIT 1
       `,
       [delegateEmail],
-    )
+    );
 
-    const delegateUserId = delegateUserResult.rows[0]?.id ?? null
+    const delegateUserId = delegateUserResult.rows[0]?.id ?? null;
 
     await client.query(
       `
@@ -1278,7 +1499,7 @@ router.post("/email-delegation", async (req, res) => {
         AND ends_at >= now()
       `,
       [req.user.id],
-    )
+    );
 
     const insertResult = await client.query(
       `
@@ -1310,45 +1531,45 @@ router.post("/email-delegation", async (req, res) => {
         endsOn,
         sendCopyToBuyer,
       ],
-    )
+    );
 
     const delegationResult = await client.query(
       `
       ${getDelegationSelectSql("WHERE ped.id = $1")}
       `,
       [insertResult.rows[0].id],
-    )
+    );
 
-    await client.query("COMMIT")
+    await client.query("COMMIT");
 
     return res.status(201).json({
       delegation: delegationResult.rows[0],
-    })
+    });
   } catch (error) {
-    await client.query("ROLLBACK")
+    await client.query("ROLLBACK");
 
-    console.error("Purchase email delegation save error:", error)
+    console.error("Purchase email delegation save error:", error);
 
     return res.status(500).json({
       message: "Unable to save purchase email delegation",
-    })
+    });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
 router.delete("/email-delegation/:id", async (req, res) => {
   try {
     if (!req.user) {
-      return res.status(401).json({ message: "Not authenticated" })
+      return res.status(401).json({ message: "Not authenticated" });
     }
 
-    const delegationId = Number(req.params.id)
+    const delegationId = Number(req.params.id);
 
     if (!Number.isInteger(delegationId) || delegationId <= 0) {
       return res.status(404).json({
         message: "Purchase email delegation not found",
-      })
+      });
     }
 
     const result = await pool.query(
@@ -1362,35 +1583,34 @@ router.delete("/email-delegation/:id", async (req, res) => {
       RETURNING id
       `,
       [delegationId, req.user.id],
-    )
+    );
 
     if (result.rows.length === 0) {
       return res.status(404).json({
         message: "Purchase email delegation not found",
-      })
+      });
     }
 
-    return res.json({ message: "Purchase email delegation disabled" })
+    return res.json({ message: "Purchase email delegation disabled" });
   } catch (error) {
-    console.error("Purchase email delegation disable error:", error)
+    console.error("Purchase email delegation disable error:", error);
 
     return res.status(500).json({
       message: "Unable to disable purchase email delegation",
-    })
+    });
   }
-})
-
+});
 
 router.post("/:id/action-link", async (req, res) => {
-  const client = await pool.connect()
+  const client = await pool.connect();
 
   try {
-    const purchaseRequestId = Number(req.params.id)
+    const purchaseRequestId = Number(req.params.id);
 
     if (!Number.isInteger(purchaseRequestId) || purchaseRequestId <= 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
     const requestResult = await client.query(
@@ -1400,16 +1620,16 @@ router.post("/:id/action-link", async (req, res) => {
       WHERE id = $1
       `,
       [purchaseRequestId],
-    )
+    );
 
     if (requestResult.rows.length === 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
-    const request = requestResult.rows[0]
-    const action = getAvailableAction(request.status, purchaseRequestId)
+    const request = requestResult.rows[0];
+    const action = getAvailableAction(request.status, purchaseRequestId);
 
     if (
       action.disabled ||
@@ -1423,7 +1643,7 @@ router.post("/:id/action-link", async (req, res) => {
     ) {
       return res.status(400).json({
         message: "This request has no action link",
-      })
+      });
     }
 
     return res.json({
@@ -1434,28 +1654,28 @@ router.post("/:id/action-link", async (req, res) => {
         request.status,
       ),
       kind: action.kind,
-    })
+    });
   } catch (error) {
-    console.error("Purchase action link generation error:", error)
+    console.error("Purchase action link generation error:", error);
 
     return res.status(500).json({
       message: "Unable to generate purchase action link",
-    })
+    });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
 router.post("/:id/purchase-link", async (req, res) => {
-  const client = await pool.connect()
+  const client = await pool.connect();
 
   try {
-    const purchaseRequestId = Number(req.params.id)
+    const purchaseRequestId = Number(req.params.id);
 
     if (!Number.isInteger(purchaseRequestId) || purchaseRequestId <= 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
     const requestResult = await client.query(
@@ -1465,15 +1685,15 @@ router.post("/:id/purchase-link", async (req, res) => {
       WHERE id = $1
       `,
       [purchaseRequestId],
-    )
+    );
 
     if (requestResult.rows.length === 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
-    const request = requestResult.rows[0]
+    const request = requestResult.rows[0];
 
     if (
       request.status !== "ready_to_purchase" &&
@@ -1482,39 +1702,39 @@ router.post("/:id/purchase-link", async (req, res) => {
     ) {
       return res.status(400).json({
         message: "This request is not ready to purchase",
-      })
+      });
     }
 
     const token = await getOrCreateActivePurchaseToken(
       client,
       purchaseRequestId,
-    )
+    );
 
     return res.json({
       href: buildFinalPurchaseRequestUrl(req, purchaseRequestId, token),
       kind: "purchase",
-    })
+    });
   } catch (error) {
-    console.error("Purchase link generation error:", error)
+    console.error("Purchase link generation error:", error);
 
     return res.status(500).json({
       message: "Unable to generate purchase link",
-    })
+    });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
 router.post("/:id/receipt-voucher-link", async (req, res) => {
-  const client = await pool.connect()
+  const client = await pool.connect();
 
   try {
-    const purchaseRequestId = Number(req.params.id)
+    const purchaseRequestId = Number(req.params.id);
 
     if (!Number.isInteger(purchaseRequestId) || purchaseRequestId <= 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
     const requestResult = await client.query(
@@ -1552,19 +1772,19 @@ router.post("/:id/receipt-voucher-link", async (req, res) => {
       WHERE pr.id = $1
       `,
       [purchaseRequestId],
-    )
+    );
 
     if (requestResult.rows.length === 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
-    const request = requestResult.rows[0]
-    const orderedTotalQuantity = Number(request.ordered_total_quantity || 0)
-    const receivedTotalQuantity = Number(request.received_total_quantity || 0)
+    const request = requestResult.rows[0];
+    const orderedTotalQuantity = Number(request.ordered_total_quantity || 0);
+    const receivedTotalQuantity = Number(request.received_total_quantity || 0);
     const hasReceivableItems =
-      orderedTotalQuantity > 0 && receivedTotalQuantity < orderedTotalQuantity
+      orderedTotalQuantity > 0 && receivedTotalQuantity < orderedTotalQuantity;
 
     if (
       !hasReceivableItems ||
@@ -1574,41 +1794,41 @@ router.post("/:id/receipt-voucher-link", async (req, res) => {
     ) {
       return res.status(400).json({
         message: "This purchase request is not ready to receive",
-      })
+      });
     }
 
     const token = await getOrCreateActiveReceiptVoucherToken(
       client,
       purchaseRequestId,
-    )
+    );
 
     return res.json({
       href: buildReceiptVoucherUrl(req, purchaseRequestId, token),
       kind: "receipt_voucher",
-    })
+    });
   } catch (error) {
-    console.error("Receipt voucher link generation error:", error)
+    console.error("Receipt voucher link generation error:", error);
 
     return res.status(500).json({
       message: "Unable to generate receipt voucher link",
-    })
+    });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
 router.get("/:id", async (req, res) => {
-  const client = await pool.connect()
+  const client = await pool.connect();
 
   try {
-    await ensureManualStatusColumns()
+    await ensureManualStatusColumns();
 
-    const id = Number(req.params.id)
+    const id = Number(req.params.id);
 
     if (!Number.isInteger(id) || id <= 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
     const requestResult = await client.query(
@@ -1686,21 +1906,22 @@ router.get("/:id", async (req, res) => {
       LIMIT 1
       `,
       [id],
-    )
+    );
 
     if (requestResult.rows.length === 0) {
       return res.status(404).json({
         message: "Purchase request not found",
-      })
+      });
     }
 
-    const request = requestResult.rows[0]
+    const request = requestResult.rows[0];
 
     const itemsResult = await client.query(
       `
       SELECT
         id,
         purchase_request_id,
+        pri.item_id,
         item_index,
         description,
         reason,
@@ -1726,7 +1947,7 @@ router.get("/:id", async (req, res) => {
       ORDER BY item_index ASC, id ASC
       `,
       [id],
-    )
+    );
 
     const purchaseOrdersResult = await client.query(
       `
@@ -1743,6 +1964,7 @@ router.get("/:id", async (req, res) => {
         po.supplier_phone,
         po.buyer_name,
         po.buyer_email,
+        po.buyer_phone,
         po.requested_delivery_date,
         po.received_at,
         po.invoice_number,
@@ -1826,11 +2048,11 @@ router.get("/:id", async (req, res) => {
       ORDER BY po.purchase_order_sequence ASC, po.purchase_order_subsequence ASC NULLS FIRST, po.id ASC
       `,
       [id],
-    )
+    );
 
-    const purchaseOrderIds = purchaseOrdersResult.rows.map((po) => po.id)
+    const purchaseOrderIds = purchaseOrdersResult.rows.map((po) => po.id);
 
-    let purchaseOrderItems: Record<number, unknown[]> = {}
+    let purchaseOrderItems: Record<number, unknown[]> = {};
 
     if (purchaseOrderIds.length > 0) {
       const purchaseOrderItemsResult = await client.query(
@@ -1838,6 +2060,7 @@ router.get("/:id", async (req, res) => {
         SELECT
           poi.id,
           poi.purchase_order_id,
+          poi.purchase_request_item_id,
           poi.purchase_request_item_id AS item_id,
           pri.item_id AS inventory_item_id,
           poi.item_code,
@@ -1860,24 +2083,24 @@ router.get("/:id", async (req, res) => {
         ORDER BY poi.purchase_order_id ASC, poi.id ASC
         `,
         [purchaseOrderIds],
-      )
+      );
 
       purchaseOrderItems = purchaseOrderItemsResult.rows.reduce(
         (acc, item) => {
           if (!acc[item.purchase_order_id]) {
-            acc[item.purchase_order_id] = []
+            acc[item.purchase_order_id] = [];
           }
 
-          acc[item.purchase_order_id].push(item)
+          acc[item.purchase_order_id].push(item);
 
-          return acc
+          return acc;
         },
         {} as Record<number, unknown[]>,
-      )
+      );
     }
 
- const receiptVouchersResult = await client.query(
-  `
+    const receiptVouchersResult = await client.query(
+      `
   SELECT
     rv.id,
     rv.purchase_request_id,
@@ -1901,12 +2124,12 @@ router.get("/:id", async (req, res) => {
   WHERE rv.purchase_request_id = $1
   ORDER BY rv.receipt_voucher_sequence ASC, rv.id ASC
   `,
-  [id],
-)
+      [id],
+    );
 
-    const receiptVoucherIds = receiptVouchersResult.rows.map((rv) => rv.id)
-    let receiptVoucherItems: Record<number, unknown[]> = {}
-    let receiptVoucherItemsByPurchaseOrder: Record<number, unknown[]> = {}
+    const receiptVoucherIds = receiptVouchersResult.rows.map((rv) => rv.id);
+    let receiptVoucherItems: Record<number, unknown[]> = {};
+    let receiptVoucherItemsByPurchaseOrder: Record<number, unknown[]> = {};
 
     if (receiptVoucherIds.length > 0) {
       const receiptVoucherItemsResult = await client.query(
@@ -1935,41 +2158,42 @@ router.get("/:id", async (req, res) => {
         ORDER BY rvi.receipt_voucher_id ASC, rvi.id ASC
         `,
         [receiptVoucherIds],
-      )
+      );
 
       receiptVoucherItems = receiptVoucherItemsResult.rows.reduce(
         (acc, item) => {
           if (!acc[item.receipt_voucher_id]) {
-            acc[item.receipt_voucher_id] = []
+            acc[item.receipt_voucher_id] = [];
           }
 
-          acc[item.receipt_voucher_id].push(item)
+          acc[item.receipt_voucher_id].push(item);
 
-          return acc
+          return acc;
         },
         {} as Record<number, unknown[]>,
-      )
+      );
 
-      receiptVoucherItemsByPurchaseOrder = receiptVoucherItemsResult.rows.reduce(
-        (acc, item) => {
-          if (!item.purchase_order_id) return acc
+      receiptVoucherItemsByPurchaseOrder =
+        receiptVoucherItemsResult.rows.reduce(
+          (acc, item) => {
+            if (!item.purchase_order_id) return acc;
 
-          if (!acc[item.purchase_order_id]) {
-            acc[item.purchase_order_id] = []
-          }
+            if (!acc[item.purchase_order_id]) {
+              acc[item.purchase_order_id] = [];
+            }
 
-          acc[item.purchase_order_id].push(item)
+            acc[item.purchase_order_id].push(item);
 
-          return acc
-        },
-        {} as Record<number, unknown[]>,
-      )
+            return acc;
+          },
+          {} as Record<number, unknown[]>,
+        );
     }
 
     const receipt_vouchers = await Promise.all(
       receiptVouchersResult.rows.map(async (rv) => {
-        const receiptVoucherPdfLinks = await getReceiptVoucherPdfLinks(rv)
-        const firstReceiptVoucherPdf = receiptVoucherPdfLinks[0] ?? null
+        const receiptVoucherPdfLinks = await getReceiptVoucherPdfLinks(rv);
+        const firstReceiptVoucherPdf = receiptVoucherPdfLinks[0] ?? null;
 
         return {
           ...rv,
@@ -1992,28 +2216,28 @@ router.get("/:id", async (req, res) => {
             ),
             receipt_voucher_pdfs: receiptVoucherPdfLinks,
           },
-        }
+        };
       }),
-    )
+    );
 
     const purchase_orders = await Promise.all(
       purchaseOrdersResult.rows.map(async (po) => {
-        const purchaseOrderPdfLinks = await getPurchaseOrderPdfLinks(po)
-        const firstPurchaseOrderPdf = purchaseOrderPdfLinks[0] ?? null
+        const purchaseOrderPdfLinks = await getPurchaseOrderPdfLinks(po);
+        const firstPurchaseOrderPdf = purchaseOrderPdfLinks[0] ?? null;
         const orderReceiptItems =
-          receiptVoucherItemsByPurchaseOrder[po.id] ?? []
+          receiptVoucherItemsByPurchaseOrder[po.id] ?? [];
         const orderReceiptVoucherIds = new Set(
           orderReceiptItems.map((item: any) => item.receipt_voucher_id),
-        )
+        );
         const orderReceiptVouchers = receipt_vouchers.filter((rv) =>
           orderReceiptVoucherIds.has(rv.id),
-        )
+        );
         const orderReceiptVoucherPreviewUrls = orderReceiptVouchers.flatMap(
           (rv) => rv.documents.receipt_voucher_pdf_preview_urls,
-        )
+        );
         const orderReceiptVoucherDownloadUrls = orderReceiptVouchers.flatMap(
           (rv) => rv.documents.receipt_voucher_pdf_download_urls,
-        )
+        );
 
         return {
           ...po,
@@ -2036,9 +2260,10 @@ router.get("/:id", async (req, res) => {
               (link) => link.download_url,
             ),
             purchase_order_pdfs: purchaseOrderPdfLinks,
-            receipt_voucher_pdf_url: orderReceiptVouchers.length > 0
-              ? orderReceiptVoucherPreviewUrls[0] ?? null
-              : null,
+            receipt_voucher_pdf_url:
+              orderReceiptVouchers.length > 0
+                ? (orderReceiptVoucherPreviewUrls[0] ?? null)
+                : null,
             receipt_voucher_pdf_preview_url:
               orderReceiptVoucherPreviewUrls[0] ?? null,
             receipt_voucher_pdf_download_url:
@@ -2047,9 +2272,9 @@ router.get("/:id", async (req, res) => {
             receipt_voucher_pdf_preview_urls: orderReceiptVoucherPreviewUrls,
             receipt_voucher_pdf_download_urls: orderReceiptVoucherDownloadUrls,
           },
-        }
+        };
       }),
-    )
+    );
 
     return res.json({
       request: {
@@ -2064,9 +2289,9 @@ router.get("/:id", async (req, res) => {
             ? purchaseOrdersResult.rows[0].purchased_at
             : null,
         cancelled_at: request.cancelled_at,
-cancelled_by_name: request.cancelled_by_name,
-cancelled_by_email: request.cancelled_by_email,
-cancellation_reason: request.cancellation_reason,
+        cancelled_by_name: request.cancelled_by_name,
+        cancelled_by_email: request.cancelled_by_email,
+        cancellation_reason: request.cancellation_reason,
         completed_at: request.completed_at,
         completed_by_name: request.completed_by_name,
         completed_by_email: request.completed_by_email,
@@ -2078,16 +2303,16 @@ cancellation_reason: request.cancellation_reason,
       items: itemsResult.rows,
       purchase_orders,
       receipt_vouchers,
-    })
+    });
   } catch (error) {
-    console.error("Purchase journal detail error:", error)
+    console.error("Purchase journal detail error:", error);
 
     return res.status(500).json({
       message: "Unable to load purchase journal detail",
-    })
+    });
   } finally {
-    client.release()
+    client.release();
   }
-})
+});
 
-export default router
+export default router;

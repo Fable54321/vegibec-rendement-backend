@@ -119,6 +119,7 @@ router.post("/tags", async (req, res) => {
 router.get("/items", async (req, res) => {
   try {
     const { category_id, tag_id } = req.query;
+    const includeInactive = req.query.include_inactive === "true";
 
     const result = await pool.query(
       `SELECT
@@ -132,8 +133,9 @@ router.get("/items", async (req, res) => {
          ON t.id = i.tag_id
        WHERE ($1::integer IS NULL OR i.category_id = $1)
          AND ($2::integer IS NULL OR i.tag_id = $2)
+         AND ($3::boolean OR COALESCE(i.is_active, true))
        ORDER BY i.description ASC`,
-      [category_id ?? null, tag_id ?? null]
+      [category_id ?? null, tag_id ?? null, includeInactive]
     );
 
     res.json(result.rows);
