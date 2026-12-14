@@ -116,6 +116,86 @@ router.post("/tags", async (req, res) => {
 // ITEMS
 // ==============================
 
+router.get("/unattributed-purchase-items", async (req, res) => {
+  try {
+    const search =
+      typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const requestedLimit = Number(req.query.limit);
+    const requestedOffset = Number(req.query.offset);
+    const limit =
+      Number.isInteger(requestedLimit) && requestedLimit > 0
+        ? Math.min(requestedLimit, 100)
+        : 50;
+    const offset =
+      Number.isInteger(requestedOffset) && requestedOffset >= 0
+        ? requestedOffset
+        : 0;
+    const parameters = [search || null];
+    const whereClause = `
+      pri.item_id IS NULL
+      AND (
+        $1::text IS NULL
+        OR pri.description ILIKE '%' || $1 || '%'
+        OR pr.request_reference ILIKE '%' || $1 || '%'
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM portal.purchase_order_items poi
+        INNER JOIN portal.purchase_orders po
+          ON po.id = poi.purchase_order_id
+        WHERE poi.purchase_request_item_id = pri.id
+          AND po.status <> 'cancelled'
+          AND po.purchased_at IS NOT NULL
+      )`;
+
+    const [itemsResult, countResult] = await Promise.all([
+      pool.query(
+        `SELECT
+           pri.id AS request_item_id,
+           pri.purchase_request_id,
+           pr.request_reference,
+           pri.description,
+           pri.quantity,
+           pri.quantity_format
+         FROM portal.purchase_request_items pri
+         INNER JOIN portal.purchase_requests pr
+           ON pr.id = pri.purchase_request_id
+         WHERE ${whereClause}
+         ORDER BY LOWER(pri.description) ASC, pri.id ASC
+         LIMIT $2 OFFSET $3`,
+        [...parameters, limit, offset],
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM portal.purchase_request_items pri
+         INNER JOIN portal.purchase_requests pr
+           ON pr.id = pri.purchase_request_id
+         WHERE ${whereClause}`,
+        parameters,
+      ),
+    ]);
+
+    res.json({
+      items: itemsResult.rows.map((row) => ({
+        requestItemId: Number(row.request_item_id),
+        purchaseRequestId: Number(row.purchase_request_id),
+        requestReference: row.request_reference,
+        description: row.description ?? "Article sans description",
+        quantity: row.quantity,
+        quantityFormat: row.quantity_format,
+      })),
+      total: Number(countResult.rows[0]?.total ?? 0),
+      limit,
+      offset,
+    });
+  } catch (error) {
+    console.error("Error fetching unattributed purchase items:", error);
+    res.status(500).json({
+      error: "Failed to fetch unattributed purchase items",
+    });
+  }
+});
+
 router.get("/items", async (req, res) => {
   try {
     const { category_id, tag_id } = req.query;
