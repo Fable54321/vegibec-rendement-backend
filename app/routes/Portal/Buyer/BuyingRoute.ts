@@ -325,19 +325,32 @@ router.patch("/purchase-orders/:purchaseOrderId", async (req, res) => {
         })
       }
 
-      if (hasInventoryItemId) {
-        await client.query(
-          `UPDATE portal.purchase_request_items
-           SET item_id = $1, updated_at = now()
-           WHERE id = $2
-             AND purchase_request_id = $3`,
-          [
-            inventoryItemId,
-            Number(updatedItem.rows[0].purchase_request_item_id),
-            Number(orderResult.rows[0].purchase_request_id),
-          ],
-        )
-      }
+    if (hasInventoryItemId) {
+  const attributionResult = await client.query(
+    `
+    UPDATE portal.purchase_request_items
+    SET
+      item_id = $1,
+      updated_at = now()
+    WHERE id = $2
+      AND purchase_request_id = $3
+    RETURNING id, item_id
+    `,
+    [
+      inventoryItemId,
+      updatedItem.rows[0].purchase_request_item_id,
+      orderResult.rows[0].purchase_request_id,
+    ],
+  )
+
+  if (!attributionResult.rowCount) {
+    await client.query("ROLLBACK")
+
+    return res.status(400).json({
+      message: "Unable to assign inventory item to purchase request item",
+    })
+  }
+}
     }
 
     await client.query(
@@ -365,22 +378,47 @@ router.patch("/purchase-orders/:purchaseOrderId", async (req, res) => {
       })
     }
 
-    const updatedOrder = await client.query(
-      `UPDATE portal.purchase_orders SET
-         supplier_name = $2, supplier_address_snapshot = $3, supplier_phone = $4,
-         buyer_name = $5, buyer_email = $6, buyer_phone = $7,
-         purchased_at = COALESCE($8::timestamptz, purchased_at),
-         delivery_method = $9, shipping_address_snapshot = $10,
-         currency_code = COALESCE($11, currency_code), purchase_note = $12,
-         updated_at = now()
-       WHERE id = $1 RETURNING *`,
-      [purchaseOrderId, cleanText(req.body.supplier_name),
-        cleanText(req.body.supplier_address_snapshot), cleanText(req.body.supplier_phone),
-        cleanText(req.body.buyer_name), cleanText(req.body.buyer_email),
-        cleanText(req.body.buyer_phone), cleanDate(req.body.ordered_at),
-        cleanText(req.body.delivery_method), cleanText(req.body.shipping_address_snapshot),
-        cleanText(req.body.currency_code), cleanText(req.body.purchase_note)],
-    )
+  const updatedOrder = await client.query(
+  `
+  UPDATE portal.purchase_orders
+  SET
+    supplier_name = $2,
+    supplier = $2,
+    supplier_address_snapshot = $3,
+    supplier_phone = $4,
+    buyer_name = $5,
+    buyer_email = $6,
+    buyer_phone = $7,
+    purchased_at = COALESCE($8::timestamptz, purchased_at),
+    delivery_method = $9,
+    shipping_address_snapshot = $10,
+    currency_code = COALESCE($11, currency_code),
+    purchase_note = $12,
+    supplier_id = CASE
+      WHEN $14::boolean THEN $13
+      ELSE supplier_id
+    END,
+    updated_at = now()
+  WHERE id = $1
+  RETURNING *
+  `,
+  [
+    purchaseOrderId,
+    cleanText(req.body.supplier_name),
+    cleanText(req.body.supplier_address_snapshot),
+    cleanText(req.body.supplier_phone),
+    cleanText(req.body.buyer_name),
+    cleanText(req.body.buyer_email),
+    cleanText(req.body.buyer_phone),
+    cleanDate(req.body.ordered_at),
+    cleanText(req.body.delivery_method),
+    cleanText(req.body.shipping_address_snapshot),
+    cleanText(req.body.currency_code),
+    cleanText(req.body.purchase_note),
+    cleanPositiveInteger(req.body.supplier_id),
+    Object.prototype.hasOwnProperty.call(req.body, "supplier_id"),
+  ],
+)
 
     const purchaseRequestId = Number(orderResult.rows[0].purchase_request_id)
     await client.query(
@@ -982,6 +1020,83 @@ const purchaseOrderReference = formatPurchaseOrderReference(
           message: "Each item requires a purchase_request_item_id",
         })
       }
+
+      const hasInventoryItemId = Object.prototype.hasOwnProperty.call(
+  item,
+  "inventory_item_id",
+)
+
+if (hasInventoryItemId) {
+  const rawInventoryItemId = item.inventory_item_id
+
+  const inventoryItemId =
+    rawInventoryItemId === null
+      ? null
+      : cleanPositiveInteger(rawInventoryItemId)
+
+  if (
+    rawInventoryItemId !== null &&
+    (
+      inventoryItemId === null ||
+      inventoryItemId > 2147483647 ||
+      typeof rawInventoryItemId === "boolean"
+    )
+  ) {
+    await client.query("ROLLBACK")
+    transactionStarted = false
+
+    return res.status(400).json({
+      message: "Invalid inventory item",
+    })
+  }
+
+  if (inventoryItemId !== null) {
+    const inventoryItemResult = await client.query(
+      `
+      SELECT id
+      FROM inventory.general_use_items
+      WHERE id = $1
+      FOR KEY SHARE
+      `,
+      [inventoryItemId],
+    )
+
+    if (!inventoryItemResult.rowCount) {
+      await client.query("ROLLBACK")
+      transactionStarted = false
+
+      return res.status(400).json({
+        message: "Inventory item not found",
+      })
+    }
+  }
+
+  const attributionResult = await client.query(
+    `
+    UPDATE portal.purchase_request_items
+    SET
+      item_id = $1,
+      updated_at = now()
+    WHERE id = $2
+      AND purchase_request_id = $3
+    RETURNING id, item_id
+    `,
+    [
+      inventoryItemId,
+      cleanPurchaseRequestItemId,
+      purchaseRequestId,
+    ],
+  )
+
+  if (!attributionResult.rowCount) {
+    await client.query("ROLLBACK")
+    transactionStarted = false
+
+    return res.status(400).json({
+      message: "Unable to assign inventory item",
+    })
+  }
+}
 
       const requestItemResult = await client.query(
   `
