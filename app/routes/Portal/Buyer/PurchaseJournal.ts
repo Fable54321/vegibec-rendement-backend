@@ -60,6 +60,41 @@ function cleanRecurringNumber(value: unknown) {
   return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
+
+async function validateInventoryItemId(
+  client: PoolClient,
+  value: unknown,
+): Promise<number | null> {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    value > 2147483647
+  ) {
+    throw new Error("Invalid inventory item ID");
+  }
+
+  const result = await client.query(
+    `
+    SELECT id
+    FROM inventory.general_use_items
+    WHERE id = $1
+    FOR KEY SHARE
+    `,
+    [value],
+  );
+
+  if (!result.rowCount) {
+    throw new Error("Inventory item not found");
+  }
+
+  return value;
+}
+
 type PurchaseRequestStatus =
   | "pending_buyer_validation"
   | "needs_requester_info"
@@ -1178,25 +1213,68 @@ router.post("/direct-purchase-order", async (req, res) => {
       ],
     );
 
-    for (let index = 0; index < items.length; index++) {
-      const item = items[index];
-      await client.query(
-        `INSERT INTO portal.purchase_order_items
-          (purchase_order_id,purchase_request_item_id,ordered_quantity,final_unit_price,
-           item_code,item_description,ordered_unit,location)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [
-          orderResult.rows[0].id,
-          requestItemIds[index],
-          cleanRecurringNumber(item.quantity),
-          cleanRecurringNumber(item.ordered_unit_price),
-          cleanRecurringText(item.item_code),
-          cleanRecurringText(item.item_description),
-          cleanRecurringText(item.ordered_unit),
-          cleanRecurringText(item.location),
-        ],
-      );
-    }
+   for (let index = 0; index < items.length; index++) {
+  const item = items[index];
+  const description = cleanRecurringText(item.item_description);
+  const quantity = cleanRecurringNumber(item.quantity);
+  const unitPrice = cleanRecurringNumber(item.ordered_unit_price);
+
+  if (
+    !description ||
+    quantity === null ||
+    quantity <= 0 ||
+    unitPrice === null
+  ) {
+    throw new Error("Invalid purchase order item");
+  }
+
+  const inventoryItemId = await validateInventoryItemId(
+    client,
+    item.inventory_item_id,
+  );
+
+  const inserted = await client.query(
+    `
+    INSERT INTO portal.purchase_request_items (
+      purchase_request_id,
+      item_index,
+      description,
+      quantity,
+      quantity_format,
+      requested_unit_price,
+      buyer_confirmed_unit_price,
+      buyer_confirmed_supplier,
+      status,
+      item_id
+    )
+    VALUES (
+      $1,
+      $2,
+      $3,
+      $4::numeric,
+      $5,
+      $6::numeric,
+      $6::numeric,
+      $7,
+      'purchased',
+      $8
+    )
+    RETURNING id
+    `,
+    [
+      purchaseRequest.id,
+      index,
+      description,
+      quantity,
+      cleanRecurringText(item.ordered_unit),
+      unitPrice,
+      supplierName,
+      inventoryItemId,
+    ],
+  );
+
+  requestItemIds.push(Number(inserted.rows[0].id));
+}
 
     await client.query("COMMIT");
     transactionStarted = false;
