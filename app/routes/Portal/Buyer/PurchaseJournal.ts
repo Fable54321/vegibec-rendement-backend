@@ -13,6 +13,7 @@ import {
   buildFinalPurchaseRequestUrl,
   buildReceiptVoucherUrl,
 } from "../Utils/PurchaseHelper"
+import { actionPurchaseRequestLimiter } from "../Utils/purchaseRequestLimiters"
 import { getSignedUrlForKey } from "../../../services/s3.services"
 
 const router = Router()
@@ -964,6 +965,82 @@ router.patch("/:id/status", async (req, res) => {
     client.release()
   }
 })
+
+router.patch(
+  "/:id/items/:requestItemId/inventory-item",
+  actionPurchaseRequestLimiter,
+  async (req, res) => {
+    try {
+      const purchaseRequestId = Number(req.params.id)
+      const requestItemId = Number(req.params.requestItemId)
+
+      const { item_id } = req.body ?? {}
+
+      if (
+        !Number.isSafeInteger(purchaseRequestId) ||
+        purchaseRequestId <= 0 ||
+        !Number.isSafeInteger(requestItemId) ||
+        requestItemId <= 0
+      ) {
+        return res.status(400).json({
+          message: "Demande ou article invalide",
+        })
+      }
+
+      if (
+        item_id !== null &&
+        (
+          !Number.isInteger(item_id) ||
+          item_id <= 0 ||
+          item_id > 2147483647
+        )
+      ) {
+        return res.status(400).json({
+          message: "Article d'inventaire invalide",
+        })
+      }
+
+      const result = await pool.query(
+        `
+        UPDATE portal.purchase_request_items
+        SET
+          item_id = $3::integer,
+          updated_at = now()
+        WHERE id = $1
+          AND purchase_request_id = $2
+          AND (
+            $3::integer IS NULL
+            OR EXISTS (
+              SELECT 1
+              FROM inventory.general_use_items
+              WHERE id = $3
+            )
+          )
+        RETURNING *
+        `,
+        [
+          requestItemId,
+          purchaseRequestId,
+          item_id,
+        ]
+      )
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          message: "Article de la demande ou de l'inventaire introuvable",
+        })
+      }
+
+      return res.json(result.rows[0])
+    } catch (error) {
+      console.error("Error assigning inventory item:", error)
+
+      return res.status(500).json({
+        message: "Impossible d'attribuer l'article d'inventaire",
+      })
+    }
+  }
+)
 
 router.post("/direct-purchase-order", async (req, res) => {
   const client = await pool.connect()
