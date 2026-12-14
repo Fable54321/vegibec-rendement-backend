@@ -2162,7 +2162,21 @@ router.patch(
       }
 
       for (const item of cleanItems) {
-        const itemId = Number(item.id ?? item.item_id)
+        const requestItemId = Number(
+          item.id ?? item.purchase_request_item_id ?? item.item_id,
+        )
+        const hasInventoryItemId = Object.prototype.hasOwnProperty.call(
+          item,
+          "inventory_item_id",
+        )
+        const rawInventoryItemId = item.inventory_item_id
+        const cleanInventoryItemId =
+          !hasInventoryItemId ||
+          rawInventoryItemId === null ||
+          rawInventoryItemId === undefined ||
+          rawInventoryItemId === ""
+            ? null
+            : Number(rawInventoryItemId)
 
         const cleanDescription =
           typeof item.description === "string" && item.description.trim()
@@ -2182,12 +2196,27 @@ router.patch(
             ? item.buyer_confirmed_supplier.trim()
             : null
 
-        if (!Number.isInteger(itemId) || itemId <= 0) {
+        if (!Number.isInteger(requestItemId) || requestItemId <= 0) {
           await client.query("ROLLBACK")
           transactionStarted = false
 
           return res.status(400).json({
             message: "Article invalide",
+          })
+        }
+
+        if (
+          hasInventoryItemId &&
+          cleanInventoryItemId !== null &&
+          (!Number.isInteger(cleanInventoryItemId) ||
+            cleanInventoryItemId <= 0 ||
+            cleanInventoryItemId > 2147483647)
+        ) {
+          await client.query("ROLLBACK")
+          transactionStarted = false
+
+          return res.status(400).json({
+            message: "Article d'inventaire invalide",
           })
         }
 
@@ -2221,9 +2250,22 @@ router.patch(
             buyer_confirmed_unit_price = $2,
             buyer_confirmed_supplier = $3,
             status = $4,
+            item_id = CASE
+              WHEN $5::boolean THEN $6::integer
+              ELSE item_id
+            END,
             updated_at = now()
-          WHERE id = $5
-            AND purchase_request_id = $6
+          WHERE id = $7
+            AND purchase_request_id = $8
+            AND (
+              NOT $5::boolean
+              OR $6::integer IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM inventory.general_use_items
+                WHERE id = $6
+              )
+            )
           RETURNING *
           `,
           [
@@ -2231,7 +2273,9 @@ router.patch(
             cleanConfirmedUnitPrice,
             cleanConfirmedSupplier,
             newStatus,
-            itemId,
+            hasInventoryItemId,
+            cleanInventoryItemId,
+            requestItemId,
             purchaseRequestId,
           ]
         )
@@ -2241,7 +2285,8 @@ router.patch(
           transactionStarted = false
 
           return res.status(400).json({
-            message: "Un article est introuvable pour cette demande",
+            message:
+              "Un article de la demande ou de l'inventaire est introuvable",
           })
         }
       }

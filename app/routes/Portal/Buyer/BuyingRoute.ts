@@ -143,9 +143,13 @@ const createPdfPreviewDisposition = (filename: string) => {
 }
 
 type PurchaseOrderItemPayload = {
+  id?: unknown
   purchase_request_item_id?: unknown
+  inventory_item_id?: unknown
   item_code?: unknown
   item_description?: unknown
+  quantity?: unknown
+  ordered_unit_price?: unknown
   ordered_quantity?: unknown
   ordered_unit?: unknown
   number_of_pallets?: unknown
@@ -222,22 +226,67 @@ router.patch("/purchase-orders/:purchaseOrderId", async (req, res) => {
       const quantity = cleanPositiveNumber(item.quantity)
       const unitPrice = cleanNumber(item.ordered_unit_price)
       const description = cleanText(item.item_description)
+      const hasInventoryItemId = Object.prototype.hasOwnProperty.call(
+        item,
+        "inventory_item_id",
+      )
+      const rawInventoryItemId = item.inventory_item_id
+      const inventoryItemId =
+        !hasInventoryItemId ||
+        rawInventoryItemId === null ||
+        rawInventoryItemId === undefined ||
+        rawInventoryItemId === ""
+          ? null
+          : cleanPositiveInteger(rawInventoryItemId)
+
       if (!quantity || unitPrice === null || unitPrice < 0 || !description) {
         await client.query("ROLLBACK")
         return res.status(400).json({ message: "Invalid purchase order item" })
       }
 
+      if (
+        hasInventoryItemId &&
+        rawInventoryItemId !== null &&
+        rawInventoryItemId !== undefined &&
+        rawInventoryItemId !== "" &&
+        !inventoryItemId
+      ) {
+        await client.query("ROLLBACK")
+        return res.status(400).json({ message: "Invalid inventory item" })
+      }
+
+      if (inventoryItemId) {
+        const inventoryItemResult = await client.query(
+          `SELECT id
+           FROM inventory.general_use_items
+           WHERE id = $1`,
+          [inventoryItemId],
+        )
+
+        if (!inventoryItemResult.rowCount) {
+          await client.query("ROLLBACK")
+          return res.status(400).json({ message: "Invalid inventory item" })
+        }
+      }
+
       if (!itemId) {
         const requestItemResult = await client.query(
           `INSERT INTO portal.purchase_request_items
-            (purchase_request_id, item_index, description, quantity, quantity_format,
+            (purchase_request_id, item_id, item_index, description, quantity, quantity_format,
              requested_unit_price, buyer_confirmed_unit_price, buyer_confirmed_supplier, status)
-           SELECT $1, COALESCE(MAX(item_index), -1) + 1, $2, $3, $4, $5, $5, $6, 'purchased'
+           SELECT $1, $2, COALESCE(MAX(item_index), -1) + 1, $3, $4, $5, $6, $6, $7, 'purchased'
            FROM portal.purchase_request_items
            WHERE purchase_request_id = $1
            RETURNING id`,
-          [Number(orderResult.rows[0].purchase_request_id), description, quantity,
-            cleanText(item.ordered_unit), unitPrice, cleanText(req.body.supplier_name)],
+          [
+            Number(orderResult.rows[0].purchase_request_id),
+            inventoryItemId,
+            description,
+            quantity,
+            cleanText(item.ordered_unit),
+            unitPrice,
+            cleanText(req.body.supplier_name),
+          ],
         )
         const insertedItem = await client.query(
           `INSERT INTO portal.purchase_order_items
@@ -265,7 +314,7 @@ router.patch("/purchase-orders/:purchaseOrderId", async (req, res) => {
              FROM portal.receipt_voucher_items rvi
              WHERE rvi.purchase_order_item_id = poi.id
            ), 0)
-         RETURNING id`,
+         RETURNING id, purchase_request_item_id`,
         [itemId, purchaseOrderId, description, quantity,
           cleanText(item.ordered_unit), unitPrice, cleanText(item.item_code)],
       )
@@ -274,6 +323,20 @@ router.patch("/purchase-orders/:purchaseOrderId", async (req, res) => {
         return res.status(400).json({
           message: "An item is invalid or its quantity is below the quantity already received",
         })
+      }
+
+      if (hasInventoryItemId) {
+        await client.query(
+          `UPDATE portal.purchase_request_items
+           SET item_id = $1, updated_at = now()
+           WHERE id = $2
+             AND purchase_request_id = $3`,
+          [
+            inventoryItemId,
+            Number(updatedItem.rows[0].purchase_request_item_id),
+            Number(orderResult.rows[0].purchase_request_id),
+          ],
+        )
       }
     }
 

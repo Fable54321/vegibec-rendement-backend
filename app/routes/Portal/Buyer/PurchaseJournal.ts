@@ -1839,6 +1839,7 @@ router.get("/:id", async (req, res) => {
           poi.id,
           poi.purchase_order_id,
           poi.purchase_request_item_id AS item_id,
+          pri.item_id AS inventory_item_id,
           poi.item_code,
           poi.item_description,
           poi.ordered_quantity AS quantity,
@@ -1853,6 +1854,8 @@ router.get("/:id", async (req, res) => {
           poi.created_at,
           poi.updated_at
         FROM portal.purchase_order_items poi
+        LEFT JOIN portal.purchase_request_items pri
+          ON pri.id = poi.purchase_request_item_id
         WHERE poi.purchase_order_id = ANY($1::int[])
         ORDER BY poi.purchase_order_id ASC, poi.id ASC
         `,

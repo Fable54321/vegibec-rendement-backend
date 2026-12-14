@@ -143,6 +143,74 @@ router.get("/items", async (req, res) => {
   }
 });
 
+router.get("/items/:id/purchase-history", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+
+    if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
+      res.status(400).json({ error: "Invalid item ID" });
+      return;
+    }
+
+    const result = await pool.query(
+      `
+      SELECT
+        pri.item_id,
+        pri.id AS purchase_request_item_id,
+        pr.id AS purchase_request_id,
+        pr.request_reference,
+
+        po.id AS purchase_order_id,
+        po.purchase_order_reference,
+        po.purchased_at,
+        po.status AS purchase_order_status,
+
+        po.supplier_id,
+        COALESCE(
+          NULLIF(po.supplier_name, ''),
+          NULLIF(po.supplier, '')
+        ) AS supplier_name,
+
+        poi.id AS purchase_order_item_id,
+        poi.item_code,
+        poi.item_description,
+        poi.ordered_quantity,
+        poi.ordered_unit,
+        poi.final_unit_price,
+        poi.final_total_price
+
+      FROM portal.purchase_request_items pri
+
+      JOIN portal.purchase_requests pr
+        ON pr.id = pri.purchase_request_id
+
+      JOIN portal.purchase_order_items poi
+        ON poi.purchase_request_item_id = pri.id
+
+      JOIN portal.purchase_orders po
+        ON po.id = poi.purchase_order_id
+
+      WHERE pri.item_id = $1
+        AND po.status <> 'cancelled'
+        AND po.purchased_at IS NOT NULL
+
+      ORDER BY
+        po.purchased_at DESC,
+        poi.id DESC
+      `,
+      [id]
+    );
+
+    res.json(result.rows);
+  } catch (error) {
+    console.error("Error fetching item purchase history:", error);
+
+    res.status(500).json({
+      error: "Failed to fetch item purchase history",
+    });
+  }
+});
+
 router.post("/items", async (req, res) => {
   try {
     const {
@@ -204,6 +272,45 @@ router.post("/items", async (req, res) => {
   } catch (error) {
     console.error("Error creating item:", error);
     res.status(500).json({ error: "Failed to create item" });
+  }
+});
+
+router.patch("/items/:id/active", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const { is_active } = req.body ?? {};
+
+    if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
+      res.status(400).json({ error: "Invalid item ID" });
+      return;
+    }
+
+    if (typeof is_active !== "boolean") {
+      res.status(400).json({
+        error: "is_active must be a boolean",
+      });
+      return;
+    }
+
+    const result = await pool.query(
+      `UPDATE inventory.general_use_items
+       SET is_active = $2
+       WHERE id = $1
+       RETURNING *`,
+      [id, is_active]
+    );
+
+    if (!result.rowCount) {
+      res.status(404).json({ error: "Item not found" });
+      return;
+    }
+
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error("Error updating item status:", error);
+    res.status(500).json({
+      error: "Failed to update item status",
+    });
   }
 });
 
