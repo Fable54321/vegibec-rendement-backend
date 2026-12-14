@@ -120,17 +120,34 @@ router.get("/unattributed-purchase-items", async (req, res) => {
   try {
     const search =
       typeof req.query.search === "string" ? req.query.search.trim() : "";
+
     const requestedLimit = Number(req.query.limit);
     const requestedOffset = Number(req.query.offset);
+
     const limit =
       Number.isInteger(requestedLimit) && requestedLimit > 0
         ? Math.min(requestedLimit, 100)
         : 50;
+
     const offset =
       Number.isInteger(requestedOffset) && requestedOffset >= 0
         ? requestedOffset
         : 0;
+
+    const sort =
+      typeof req.query.sort === "string"
+        ? req.query.sort
+        : "alphabetical";
+
+    const orderBy =
+      sort === "newest"
+        ? "pr.requested_at DESC NULLS LAST, pri.id DESC"
+        : sort === "oldest"
+          ? "pr.requested_at ASC NULLS LAST, pri.id ASC"
+          : "LOWER(pri.description) ASC, pri.id ASC";
+
     const parameters = [search || null];
+
     const whereClause = `
       pri.item_id IS NULL
       AND (
@@ -154,6 +171,7 @@ router.get("/unattributed-purchase-items", async (req, res) => {
            pri.id AS request_item_id,
            pri.purchase_request_id,
            pr.request_reference,
+           pr.requested_at,
            pri.description,
            pri.quantity,
            pri.quantity_format
@@ -161,7 +179,7 @@ router.get("/unattributed-purchase-items", async (req, res) => {
          INNER JOIN portal.purchase_requests pr
            ON pr.id = pri.purchase_request_id
          WHERE ${whereClause}
-         ORDER BY LOWER(pri.description) ASC, pri.id ASC
+         ORDER BY ${orderBy}
          LIMIT $2 OFFSET $3`,
         [...parameters, limit, offset],
       ),
@@ -180,6 +198,7 @@ router.get("/unattributed-purchase-items", async (req, res) => {
         requestItemId: Number(row.request_item_id),
         purchaseRequestId: Number(row.purchase_request_id),
         requestReference: row.request_reference,
+        requestDate: row.requested_at,
         description: row.description ?? "Article sans description",
         quantity: row.quantity,
         quantityFormat: row.quantity_format,
@@ -190,6 +209,7 @@ router.get("/unattributed-purchase-items", async (req, res) => {
     });
   } catch (error) {
     console.error("Error fetching unattributed purchase items:", error);
+
     res.status(500).json({
       error: "Failed to fetch unattributed purchase items",
     });
