@@ -13,6 +13,7 @@ import { authMiddleware } from "../../../middleware/auth"
 const router = express.Router()
 
 type ReceiptVoucherItemInput = {
+  inventory_item_id?: number | null
   id?: number | null
   purchase_request_item_id?: number | null
   purchase_order_item_id?: number | null
@@ -25,6 +26,7 @@ type ReceiptVoucherItemInput = {
 
 type NormalizedReceiptVoucherUpdateItem = NormalizedReceiptVoucherItem & {
   id: number | null
+  inventory_item_id?: number | null
 }
 
 type NormalizedReceiptVoucherItem = {
@@ -412,9 +414,20 @@ router.patch("/:receiptVoucherId", authMiddleware, async (req, res) => {
       })
     }
 
+    // Omitted = preserve, null = remove, positive integer = assign.
+    if (items.some((item: ReceiptVoucherItemInput) => {
+      if (!item || typeof item !== "object") return true
+      const value = item.inventory_item_id
+      return value !== undefined && value !== null &&
+        (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 2147483647)
+    })) {
+      return res.status(400).json({ message: "Article du catalogue invalide." })
+    }
+
     const normalizedItems: NormalizedReceiptVoucherUpdateItem[] = items.map(
       (item: ReceiptVoucherItemInput) => ({
         id: toPositiveInteger(item.id),
+        inventory_item_id: item.inventory_item_id,
         purchase_request_item_id: toPositiveInteger(
           item.purchase_request_item_id,
         ),
@@ -566,8 +579,31 @@ router.patch("/:receiptVoucherId", authMiddleware, async (req, res) => {
     }
 
     const submittedItemIds: number[] = []
+    const inventoryAssignments = new Map<number, number | null>()
     for (const item of normalizedItems) {
       const orderItem = orderItemsById.get(item.purchase_order_item_id!)
+      const requestItemId = Number(orderItem.purchase_request_item_id)
+
+      if (requestItemId !== item.purchase_request_item_id) {
+        await client.query("ROLLBACK")
+        transactionStarted = false
+        return res.status(400).json({
+          message: "L'article de la demande ne correspond pas à celui du bon de commande.",
+        })
+      }
+
+      if (item.inventory_item_id !== undefined) {
+        if (inventoryAssignments.has(requestItemId) &&
+            inventoryAssignments.get(requestItemId) !== item.inventory_item_id) {
+          await client.query("ROLLBACK")
+          transactionStarted = false
+          return res.status(400).json({
+            message: "Associations au catalogue contradictoires pour un même article.",
+          })
+        }
+        inventoryAssignments.set(requestItemId, item.inventory_item_id)
+      }
+
       const orderedQuantity = Number(orderItem.ordered_quantity)
       const receivedByOtherVouchers = Number(
         orderItem.received_by_other_vouchers,
@@ -662,6 +698,34 @@ router.patch("/:receiptVoucherId", authMiddleware, async (req, res) => {
       `,
       [receiptVoucherId, submittedItemIds],
     )
+
+    // Catalogue associations are part of the same receipt transaction.
+    for (const [requestItemId, inventoryItemId] of inventoryAssignments) {
+      if (inventoryItemId !== null) {
+        const catalogResult = await client.query(
+          `SELECT id FROM inventory.general_use_items WHERE id = $1 FOR KEY SHARE`,
+          [inventoryItemId],
+        )
+        if (!catalogResult.rowCount) {
+          await client.query("ROLLBACK")
+          transactionStarted = false
+          return res.status(400).json({ message: "Article du catalogue introuvable." })
+        }
+      }
+
+      const assignment = await client.query(
+        `UPDATE portal.purchase_request_items
+         SET item_id = $1, updated_at = now()
+         WHERE id = $2 AND purchase_request_id = $3
+         RETURNING id`,
+        [inventoryItemId, requestItemId, purchaseRequestId],
+      )
+      if (!assignment.rowCount) {
+        await client.query("ROLLBACK")
+        transactionStarted = false
+        return res.status(400).json({ message: "Impossible d'attribuer l'article." })
+      }
+    }
 
     const receivedAt = cleanText(req.body?.received_at)
     if (receivedAt && Number.isNaN(new Date(receivedAt).getTime())) {
