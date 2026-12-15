@@ -529,39 +529,43 @@ router.get("/", async (req, res) => {
           COUNT(*)::int AS item_count,
 
           ARRAY_AGG(
-            description
-            ORDER BY item_index ASC, id ASC
+            COALESCE(catalog_item.description, request_item.description)
+            ORDER BY request_item.item_index ASC, request_item.id ASC
           ) AS item_descriptions,
 
           JSON_AGG(
   JSON_BUILD_OBJECT(
-    'id', id,
-    'item_id', item_id,
-    'description', description,
-    'quantity', quantity,
-    'quantity_format', quantity_format
+    'id', request_item.id,
+    'item_id', request_item.item_id,
+    'description', request_item.description,
+    'catalog_description', catalog_item.description,
+    'quantity', request_item.quantity,
+    'quantity_format', request_item.quantity_format
   )
-  ORDER BY item_index ASC, id ASC
+  ORDER BY request_item.item_index ASC, request_item.id ASC
 ) AS items,
 
           COALESCE(
-            SUM(requested_total_price),
+            SUM(request_item.requested_total_price),
             0
           )::numeric AS requested_total_price,
 
           COALESCE(
-            SUM(buyer_confirmed_total_price),
+            SUM(request_item.buyer_confirmed_total_price),
             0
           )::numeric AS buyer_confirmed_total_price,
 
           COALESCE(
-            SUM(quantity),
+            SUM(request_item.quantity),
             0
           )::numeric AS requested_total_quantity
 
-        FROM portal.purchase_request_items
+        FROM portal.purchase_request_items request_item
 
-        GROUP BY purchase_request_id
+        LEFT JOIN inventory.general_use_items catalog_item
+          ON catalog_item.id = request_item.item_id
+
+        GROUP BY request_item.purchase_request_id
       ) items
         ON items.purchase_request_id = pr.id
 
@@ -2000,6 +2004,7 @@ router.get("/:id", async (req, res) => {
         id,
         purchase_request_id,
         pri.item_id,
+        catalog_item.description AS catalog_description,
         item_index,
         description,
         reason,
@@ -2021,6 +2026,8 @@ router.get("/:id", async (req, res) => {
           WHERE poi.purchase_request_item_id = pri.id
         ) AS has_purchase_order
       FROM portal.purchase_request_items pri
+      LEFT JOIN inventory.general_use_items catalog_item
+        ON catalog_item.id = pri.item_id
       WHERE pri.purchase_request_id = $1
       ORDER BY item_index ASC, id ASC
       `,
@@ -2141,6 +2148,8 @@ router.get("/:id", async (req, res) => {
           poi.purchase_request_item_id,
           poi.purchase_request_item_id AS item_id,
           pri.item_id AS inventory_item_id,
+          catalog_item.description AS catalog_description,
+          pri.description AS requester_description,
           poi.item_code,
           poi.item_description,
           poi.ordered_quantity AS quantity,
@@ -2157,6 +2166,8 @@ router.get("/:id", async (req, res) => {
         FROM portal.purchase_order_items poi
         LEFT JOIN portal.purchase_request_items pri
           ON pri.id = poi.purchase_request_item_id
+        LEFT JOIN inventory.general_use_items catalog_item
+          ON catalog_item.id = pri.item_id
         WHERE poi.purchase_order_id = ANY($1::int[])
         ORDER BY poi.purchase_order_id ASC, poi.id ASC
         `,

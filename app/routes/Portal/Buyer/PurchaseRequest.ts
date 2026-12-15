@@ -479,7 +479,9 @@ export async function getPurchaseRequestWithItems(
       pr.*,
       COALESCE(
         jsonb_agg(
-          to_jsonb(pri)
+          to_jsonb(pri) || jsonb_build_object(
+            'catalog_description', catalog_item.description
+          )
           ORDER BY pri.item_index
         ) FILTER (WHERE pri.id IS NOT NULL),
         '[]'::jsonb
@@ -487,6 +489,8 @@ export async function getPurchaseRequestWithItems(
     FROM portal.purchase_requests pr
     LEFT JOIN portal.purchase_request_items pri
       ON pri.purchase_request_id = pr.id
+    LEFT JOIN inventory.general_use_items catalog_item
+      ON catalog_item.id = pri.item_id
     WHERE pr.id = $1
     GROUP BY pr.id
     `,
@@ -534,6 +538,8 @@ export async function getPurchaseRequestWithItems(
         poi.id,
         poi.purchase_order_id,
         poi.purchase_request_item_id,
+        pri.item_id AS inventory_item_id,
+        catalog_item.description AS catalog_description,
         poi.item_code,
         poi.item_description,
         poi.ordered_quantity,
@@ -549,6 +555,10 @@ export async function getPurchaseRequestWithItems(
           0
         )::numeric AS remaining_quantity
       FROM portal.purchase_order_items poi
+      LEFT JOIN portal.purchase_request_items pri
+        ON pri.id = poi.purchase_request_item_id
+      LEFT JOIN inventory.general_use_items catalog_item
+        ON catalog_item.id = pri.item_id
       LEFT JOIN (
         SELECT
           purchase_order_item_id,
@@ -630,6 +640,7 @@ export async function getPurchaseRequestWithItems(
           .filter((item: any) => Number(item.remaining_quantity || 0) > 0)
           .map((item: any) => ({
             purchase_request_item_id: item.purchase_request_item_id,
+            inventory_item_id: item.inventory_item_id,
             purchase_order_item_id: item.id,
             purchase_order_id: order.id,
             purchase_order_reference: order.purchase_order_reference,
@@ -2178,11 +2189,6 @@ router.patch(
             ? null
             : Number(rawInventoryItemId)
 
-        const cleanDescription =
-          typeof item.description === "string" && item.description.trim()
-            ? item.description.trim()
-            : null
-
         const cleanConfirmedUnitPrice =
           item.buyer_confirmed_unit_price === "" ||
           item.buyer_confirmed_unit_price === undefined ||
@@ -2220,15 +2226,6 @@ router.patch(
           })
         }
 
-        if (cleanDescription && cleanDescription.length > 1000) {
-          await client.query("ROLLBACK")
-          transactionStarted = false
-
-          return res.status(400).json({
-            message: "La description de l'article est trop longue",
-          })
-        }
-
         if (
           cleanConfirmedUnitPrice !== null &&
           (!Number.isFinite(cleanConfirmedUnitPrice) ||
@@ -2246,30 +2243,28 @@ router.patch(
           `
           UPDATE portal.purchase_request_items
           SET
-            description = COALESCE($1, description),
-            buyer_confirmed_unit_price = $2,
-            buyer_confirmed_supplier = $3,
-            status = $4,
+            buyer_confirmed_unit_price = $1,
+            buyer_confirmed_supplier = $2,
+            status = $3,
             item_id = CASE
-              WHEN $5::boolean THEN $6::integer
+              WHEN $4::boolean THEN $5::integer
               ELSE item_id
             END,
             updated_at = now()
-          WHERE id = $7
-            AND purchase_request_id = $8
+          WHERE id = $6
+            AND purchase_request_id = $7
             AND (
-              NOT $5::boolean
-              OR $6::integer IS NULL
+              NOT $4::boolean
+              OR $5::integer IS NULL
               OR EXISTS (
                 SELECT 1
                 FROM inventory.general_use_items
-                WHERE id = $6
+                WHERE id = $5
               )
             )
           RETURNING *
           `,
           [
-            cleanDescription,
             cleanConfirmedUnitPrice,
             cleanConfirmedSupplier,
             newStatus,
