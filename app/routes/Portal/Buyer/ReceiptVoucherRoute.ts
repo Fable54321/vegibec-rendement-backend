@@ -26,10 +26,10 @@ type ReceiptVoucherItemInput = {
 
 type NormalizedReceiptVoucherUpdateItem = NormalizedReceiptVoucherItem & {
   id: number | null
-  inventory_item_id?: number | null
 }
 
 type NormalizedReceiptVoucherItem = {
+  inventory_item_id?: number | null
   purchase_request_item_id: number | null
   purchase_order_item_id: number | null
   quantity: number | null
@@ -940,6 +940,15 @@ const requestedDeliveryMethod = cleanText(delivery_method)
       })
     }
 
+    if (items.some((item: ReceiptVoucherItemInput) => {
+      if (!item || typeof item !== "object") return true
+      const value = item.inventory_item_id
+      return value !== undefined && value !== null &&
+        (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 2147483647)
+    })) {
+      return res.status(400).json({ message: "Article du catalogue invalide." })
+    }
+
     const normalizedItems = items.map((item: ReceiptVoucherItemInput) => {
       const purchaseRequestItemId = toPositiveInteger(
         item.purchase_request_item_id,
@@ -949,6 +958,7 @@ const requestedDeliveryMethod = cleanText(delivery_method)
       const receivedQuantity = toPositiveNumber(item.received_quantity)
 
       return {
+        inventory_item_id: item.inventory_item_id,
         purchase_request_item_id: purchaseRequestItemId,
         purchase_order_item_id: purchaseOrderItemId,
         quantity,
@@ -1042,6 +1052,61 @@ const requestedDeliveryMethod = cleanText(delivery_method)
       return res.status(400).json({
         message: "One or more items do not belong to this purchase request",
       })
+    }
+
+    const inventoryAssignments = new Map<number, number | null>()
+
+    for (const item of normalizedItems) {
+      if (item.inventory_item_id === undefined || !item.purchase_request_item_id) {
+        continue
+      }
+
+      if (
+        inventoryAssignments.has(item.purchase_request_item_id) &&
+        inventoryAssignments.get(item.purchase_request_item_id) !==
+          item.inventory_item_id
+      ) {
+        await client.query("ROLLBACK")
+        return res.status(400).json({
+          message: "Associations au catalogue contradictoires pour un même article.",
+        })
+      }
+
+      inventoryAssignments.set(
+        item.purchase_request_item_id,
+        item.inventory_item_id,
+      )
+    }
+
+    for (const [requestItemId, inventoryItemId] of inventoryAssignments) {
+      if (inventoryItemId !== null) {
+        const catalogResult = await client.query(
+          `SELECT id FROM inventory.general_use_items WHERE id = $1 FOR KEY SHARE`,
+          [inventoryItemId],
+        )
+
+        if (!catalogResult.rowCount) {
+          await client.query("ROLLBACK")
+          return res.status(400).json({
+            message: "Article du catalogue introuvable.",
+          })
+        }
+      }
+
+      const assignmentResult = await client.query(
+        `UPDATE portal.purchase_request_items
+         SET item_id = $1, updated_at = now()
+         WHERE id = $2 AND purchase_request_id = $3
+         RETURNING id`,
+        [inventoryItemId, requestItemId, purchaseRequestId],
+      )
+
+      if (!assignmentResult.rowCount) {
+        await client.query("ROLLBACK")
+        return res.status(400).json({
+          message: "Impossible d'attribuer l'article au catalogue.",
+        })
+      }
     }
 
     const requestedPurchaseOrderItemIds = normalizedItems
