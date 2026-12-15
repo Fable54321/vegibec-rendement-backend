@@ -2229,7 +2229,8 @@ ORDER BY pri.item_index ASC, pri.id ASC
           rvi.purchase_order_item_id,
           poi.purchase_order_id,
           poi.item_code,
-          COALESCE(rvi.item_description, poi.item_description) AS item_description,
+          COALESCE(catalog_item.description, 'Article non attribué au catalogue')
+            AS item_description,
           poi.ordered_unit,
           po.purchase_order_reference,
           rvi.quantity,
@@ -2242,6 +2243,10 @@ ORDER BY pri.item_index ASC, pri.id ASC
           ON poi.id = rvi.purchase_order_item_id
         LEFT JOIN portal.purchase_orders po
           ON po.id = poi.purchase_order_id
+        LEFT JOIN portal.purchase_request_items pri
+          ON pri.id = rvi.purchase_request_item_id
+        LEFT JOIN inventory.general_use_items catalog_item
+          ON catalog_item.id = pri.item_id
         WHERE rvi.receipt_voucher_id = ANY($1::int[])
         ORDER BY rvi.receipt_voucher_id ASC, rvi.id ASC
         `,

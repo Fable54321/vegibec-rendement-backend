@@ -1060,6 +1060,7 @@ const requestedDeliveryMethod = cleanText(delivery_method)
         poi.ordered_quantity,
         poi.item_code,
         poi.item_description,
+        catalog_item.description AS catalog_description,
         poi.ordered_unit,
         po.purchase_order_reference,
         po.supplier_id,
@@ -1073,6 +1074,10 @@ const requestedDeliveryMethod = cleanText(delivery_method)
       FROM portal.purchase_order_items poi
       INNER JOIN portal.purchase_orders po
         ON po.id = poi.purchase_order_id
+      LEFT JOIN portal.purchase_request_items pri
+        ON pri.id = poi.purchase_request_item_id
+      LEFT JOIN inventory.general_use_items catalog_item
+        ON catalog_item.id = pri.item_id
       LEFT JOIN (
         SELECT
           purchase_order_item_id,
@@ -1476,7 +1481,9 @@ const voucherResult = await client.query(
       insertedItems.push({
         ...itemResult.rows[0],
         item_code: purchaseOrderItem?.item_code ?? null,
-        item_description: purchaseOrderItem?.item_description ?? null,
+        item_description:
+          purchaseOrderItem?.catalog_description ??
+          "Article non attribué au catalogue",
         ordered_unit: purchaseOrderItem?.ordered_unit ?? null,
         purchase_order_reference:
           purchaseOrderItem?.purchase_order_reference ?? null,
