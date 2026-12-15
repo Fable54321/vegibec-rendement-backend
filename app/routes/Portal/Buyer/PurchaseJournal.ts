@@ -2000,36 +2000,36 @@ router.get("/:id", async (req, res) => {
 
     const itemsResult = await client.query(
       `
-      SELECT
-        id,
-        purchase_request_id,
-        pri.item_id,
-        catalog_item.description AS catalog_description,
-        item_index,
-        description,
-        reason,
-        quantity,
-        quantity_format,
-        requested_unit_price,
-        requested_total_price,
-        requested_supplier,
-        product_link,
-        buyer_confirmed_unit_price,
-        buyer_confirmed_total_price,
-        buyer_confirmed_supplier,
-        status,
-        created_at,
-        updated_at,
-        EXISTS (
-          SELECT 1
-          FROM portal.purchase_order_items poi
-          WHERE poi.purchase_request_item_id = pri.id
-        ) AS has_purchase_order
-      FROM portal.purchase_request_items pri
-      LEFT JOIN inventory.general_use_items catalog_item
-        ON catalog_item.id = pri.item_id
-      WHERE pri.purchase_request_id = $1
-      ORDER BY item_index ASC, id ASC
+  SELECT
+  pri.id,
+  pri.purchase_request_id,
+  pri.item_id,
+  catalog_item.description AS catalog_description,
+  pri.item_index,
+  pri.description,
+  pri.reason,
+  pri.quantity,
+  pri.quantity_format,
+  pri.requested_unit_price,
+  pri.requested_total_price,
+  pri.requested_supplier,
+  pri.product_link,
+  pri.buyer_confirmed_unit_price,
+  pri.buyer_confirmed_total_price,
+  pri.buyer_confirmed_supplier,
+  pri.status,
+  pri.created_at,
+  pri.updated_at,
+  EXISTS (
+    SELECT 1
+    FROM portal.purchase_order_items poi
+    WHERE poi.purchase_request_item_id = pri.id
+  ) AS has_purchase_order
+FROM portal.purchase_request_items pri
+LEFT JOIN inventory.general_use_items catalog_item
+  ON catalog_item.id = pri.item_id
+WHERE pri.purchase_request_id = $1
+ORDER BY pri.item_index ASC, pri.id ASC
       `,
       [id],
     );
@@ -2149,7 +2149,6 @@ router.get("/:id", async (req, res) => {
           poi.purchase_request_item_id AS item_id,
           pri.item_id AS inventory_item_id,
           catalog_item.description AS catalog_description,
-          pri.description AS requester_description,
           poi.item_code,
           poi.item_description,
           poi.ordered_quantity AS quantity,
@@ -2230,7 +2229,7 @@ router.get("/:id", async (req, res) => {
           rvi.purchase_order_item_id,
           poi.purchase_order_id,
           poi.item_code,
-          poi.item_description,
+          COALESCE(rvi.item_description, poi.item_description) AS item_description,
           poi.ordered_unit,
           po.purchase_order_reference,
           rvi.quantity,

@@ -204,7 +204,8 @@ const getReceiptVoucherPdfData = async (
     SELECT
       rvi.*,
       poi.item_code,
-      COALESCE(poi.item_description, pri.description) AS item_description,
+      COALESCE(catalog_item.description, 'Article non attribué au catalogue')
+        AS item_description,
       poi.ordered_unit,
       po.purchase_order_reference,
       po.supplier_name AS purchase_order_supplier_name,
@@ -218,6 +219,8 @@ const getReceiptVoucherPdfData = async (
       ON po.id = poi.purchase_order_id
     LEFT JOIN portal.purchase_request_items pri
       ON pri.id = rvi.purchase_request_item_id
+    LEFT JOIN inventory.general_use_items catalog_item
+      ON catalog_item.id = pri.item_id
     WHERE rvi.receipt_voucher_id = $1
     ORDER BY rvi.id ASC
     `,
