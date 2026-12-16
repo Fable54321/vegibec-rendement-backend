@@ -29,6 +29,7 @@ router.get("/users/with-worksheet", requireAppRole("time", ["admin", "user", "gu
         u.is_active,
         u.is_temporary_worker,
         u.uses_worksheet,
+        fwi.matricula,
         COALESCE(
           json_agg(
             json_build_object(
@@ -40,10 +41,11 @@ router.get("/users/with-worksheet", requireAppRole("time", ["admin", "user", "gu
           '[]'
         ) AS app_roles
       FROM users u
+      LEFT JOIN public.foreign_workers_info fwi ON u.id = fwi.user_id
       LEFT JOIN user_app_roles uar ON u.id = uar.user_id
       LEFT JOIN apps a ON uar.app_id = a.id
-      GROUP BY u.id
-      ORDER BY u.name, u.surname
+      GROUP BY u.id, fwi.matricula
+      ORDER BY u.surname, u.name
     `);
 
     return res.json({
