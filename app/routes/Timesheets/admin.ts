@@ -291,7 +291,7 @@ router.get(
   requireAppRole("time", ["admin", "dev"]),
   async (req, res) => {
     try {
-      const weekStart = req.query.week_start;
+      const weekStart = req.query.week_end;
 
       if (
         typeof weekStart !== "string" ||
@@ -306,12 +306,12 @@ router.get(
         `
         SELECT
           user_id,
-          week_start,
+          week_end,
           total_hours::float AS total_hours,
           created_at,
           updated_at
         FROM timesheets.imported_weekly_hours
-        WHERE week_start = $1::date
+        WHERE week_end = $1::date
         `,
         [weekStart],
       );
@@ -355,8 +355,8 @@ router.post(
           !entry ||
           typeof entry.matricula !== "string" ||
           !/^\d+$/.test(entry.matricula.trim()) ||
-          typeof entry.week_start !== "string" ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(entry.week_start) ||
+          typeof entry.week_end !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(entry.week_end) ||
           typeof entry.total_hours !== "number" ||
           !Number.isFinite(entry.total_hours) ||
           entry.total_hours < 0 ||
@@ -374,14 +374,14 @@ router.post(
           SELECT *
           FROM jsonb_to_recordset($1::jsonb) AS x(
             matricula TEXT,
-            week_start DATE,
+            week_end DATE,
             total_hours NUMERIC
           )
         ),
         matched AS (
           SELECT
             fwi.user_id,
-            i.week_start,
+            i.week_end,
             i.total_hours
           FROM imported i
           JOIN public.foreign_workers_info fwi
@@ -390,13 +390,13 @@ router.post(
         )
         INSERT INTO timesheets.imported_weekly_hours (
           user_id,
-          week_start,
+          week_end,
           total_hours,
           imported_by_user_id
         )
         SELECT
           m.user_id,
-          m.week_start,
+          m.week_end,
           m.total_hours,
           $2
         FROM matched m
@@ -406,12 +406,12 @@ router.post(
           WHERE ws.user_id = m.user_id
             AND (
               ws.start_time AT TIME ZONE 'America/Toronto'
-            )::date >= m.week_start
+            )::date >= m.week_end
             AND (
               ws.start_time AT TIME ZONE 'America/Toronto'
-            )::date < m.week_start + 7
+            )::date < m.week_end + 7
         )
-        ON CONFLICT (user_id, week_start)
+        ON CONFLICT (user_id, week_end)
         DO NOTHING
         RETURNING *
         `,
