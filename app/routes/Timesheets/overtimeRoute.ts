@@ -69,29 +69,48 @@ const getOvertime = async (userId: number, query: OvertimeQuery) => {
 
   const hasDateFilter =
     typeof query.start === "string" || typeof query.end === "string";
-  let totalBankedMinutes: number;
+  let calculatedBankedMinutes: number;
+  let manualAdjustmentMinutes = 0;
 
   if (hasDateFilter) {
-    totalBankedMinutes = result.rows.reduce(
+    calculatedBankedMinutes = result.rows.reduce(
       (total, week) => total + Number(week.banked_minutes),
       0,
     );
   } else {
     const totalResult = await pool.query(
       `
-        SELECT total_banked_minutes
-        FROM timesheets.user_overtime_totals
-        WHERE user_id = $1
+        SELECT
+          COALESCE((
+            SELECT total_banked_minutes
+            FROM timesheets.user_overtime_totals
+            WHERE user_id = $1
+          ), 0) AS calculated_banked_minutes,
+          COALESCE((
+            SELECT SUM(adjustment_minutes)
+            FROM timesheets.user_overtime_adjustments
+            WHERE user_id = $1
+          ), 0) AS manual_adjustment_minutes
       `,
       [userId],
     );
-    totalBankedMinutes = Number(
-      totalResult.rows[0]?.total_banked_minutes ?? 0,
+    calculatedBankedMinutes = Number(
+      totalResult.rows[0]?.calculated_banked_minutes ?? 0,
+    );
+    manualAdjustmentMinutes = Number(
+      totalResult.rows[0]?.manual_adjustment_minutes ?? 0,
     );
   }
 
+  const totalBankedMinutes = Math.max(
+    0,
+    calculatedBankedMinutes + manualAdjustmentMinutes,
+  );
+
   return {
     weeks: result.rows,
+    calculated_banked_minutes: calculatedBankedMinutes,
+    manual_adjustment_minutes: manualAdjustmentMinutes,
     total_banked_minutes: totalBankedMinutes,
     total_banked_hours: totalBankedMinutes / 60,
   };
@@ -137,6 +156,159 @@ router.get(
     } catch (err) {
       console.error("Error fetching overtime for user:", err);
       return res.status(500).json({ error: "Erreur serveur" });
+    }
+  },
+);
+
+router.get(
+  "/:userId/adjustments",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      const userId = Number(req.params.userId);
+
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "ID utilisateur invalide" });
+      }
+
+      const result = await pool.query(
+        `
+          SELECT
+            adjustment.id,
+            adjustment.user_id,
+            adjustment.adjustment_minutes,
+            adjustment.reason,
+            adjustment.adjusted_by_user_id,
+            adjustment.created_at,
+            CONCAT_WS(' ', admin.surname, admin.name) AS adjusted_by_name
+          FROM timesheets.user_overtime_adjustments adjustment
+          LEFT JOIN public.users admin
+            ON admin.id = adjustment.adjusted_by_user_id
+          WHERE adjustment.user_id = $1
+          ORDER BY adjustment.created_at DESC, adjustment.id DESC
+          LIMIT 50
+        `,
+        [userId],
+      );
+
+      return res.json({ adjustments: result.rows });
+    } catch (err) {
+      console.error("Error fetching overtime adjustments:", err);
+      return res.status(500).json({ error: "Erreur serveur" });
+    }
+  },
+);
+
+router.post(
+  "/:userId/adjustments",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    const client = await pool.connect();
+
+    try {
+      if (!req.user) {
+        return res.status(401).json({ error: "Non autorisé" });
+      }
+
+      const userId = Number(req.params.userId);
+      const adjustmentMinutes = Number(req.body.adjustment_minutes);
+      const reason = typeof req.body.reason === "string"
+        ? req.body.reason.trim()
+        : "";
+
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "ID utilisateur invalide" });
+      }
+
+      if (
+        !Number.isInteger(adjustmentMinutes) ||
+        adjustmentMinutes === 0 ||
+        adjustmentMinutes % 60 !== 0 ||
+        Math.abs(adjustmentMinutes) > 10080
+      ) {
+        return res.status(400).json({
+          error: "L'ajustement doit contenir entre 1 heure et 21 jours, en heures complètes",
+        });
+      }
+
+      if (reason.length < 3 || reason.length > 500) {
+        return res.status(400).json({
+          error: "La raison doit contenir entre 3 et 500 caractères",
+        });
+      }
+
+      await client.query("BEGIN");
+
+      const userResult = await client.query(
+        `SELECT id FROM public.users WHERE id = $1 FOR UPDATE`,
+        [userId],
+      );
+
+      if (userResult.rowCount === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Utilisateur introuvable" });
+      }
+
+      const balanceResult = await client.query(
+        `
+          SELECT
+            COALESCE((
+              SELECT total_banked_minutes
+              FROM timesheets.user_overtime_totals
+              WHERE user_id = $1
+            ), 0) + COALESCE((
+              SELECT SUM(adjustment_minutes)
+              FROM timesheets.user_overtime_adjustments
+              WHERE user_id = $1
+            ), 0) AS total_banked_minutes
+        `,
+        [userId],
+      );
+
+      const currentTotal = Number(
+        balanceResult.rows[0]?.total_banked_minutes ?? 0,
+      );
+      const newTotal = currentTotal + adjustmentMinutes;
+
+      if (newTotal < 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Le retrait dépasse la banque d'heures disponible",
+        });
+      }
+
+      const insertResult = await client.query(
+        `
+          INSERT INTO timesheets.user_overtime_adjustments (
+            user_id,
+            adjustment_minutes,
+            reason,
+            adjusted_by_user_id
+          )
+          VALUES ($1, $2, $3, $4)
+          RETURNING
+            id,
+            user_id,
+            adjustment_minutes,
+            reason,
+            adjusted_by_user_id,
+            created_at
+        `,
+        [userId, adjustmentMinutes, reason, req.user.id],
+      );
+
+      await client.query("COMMIT");
+
+      return res.status(201).json({
+        adjustment: insertResult.rows[0],
+        total_banked_minutes: newTotal,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Error creating overtime adjustment:", err);
+      return res.status(500).json({ error: "Erreur serveur" });
+    } finally {
+      client.release();
     }
   },
 );
