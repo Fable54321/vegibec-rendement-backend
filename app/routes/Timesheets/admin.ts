@@ -287,6 +287,66 @@ router.post(
 //EXCEL IMPORT SECTION
 
 router.get(
+  "/weekly-hours/imported/users/:userId",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      const userId = Number(req.params.userId);
+      const weekEnd = req.query.week_end;
+
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({
+          error: "ID utilisateur invalide",
+        });
+      }
+
+      if (
+        weekEnd !== undefined &&
+        (
+          typeof weekEnd !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(weekEnd)
+        )
+      ) {
+        return res.status(400).json({
+          error: "Date de fin de semaine invalide",
+        });
+      }
+
+      const result = await pool.query(
+        `
+        SELECT
+          id,
+          user_id,
+          week_end::text AS week_end,
+          total_hours::float AS total_hours,
+          imported_by_user_id,
+          created_at,
+          updated_at
+        FROM timesheets.imported_weekly_hours
+        WHERE user_id = $1
+          AND ($2::date IS NULL OR week_end = $2::date)
+        ORDER BY week_end DESC
+        `,
+        [userId, weekEnd ?? null],
+      );
+
+      return res.json({
+        success: true,
+        user_id: userId,
+        entries: result.rows,
+      });
+    } catch (err) {
+      console.error("Error fetching imported weekly hours by user:", err);
+
+      return res.status(500).json({
+        error: "Impossible de récupérer les heures hebdomadaires",
+      });
+    }
+  },
+);
+
+
+router.get(
   "/weekly-hours/imported",
   requireAppRole("time", ["admin", "dev"]),
   async (req, res) => {

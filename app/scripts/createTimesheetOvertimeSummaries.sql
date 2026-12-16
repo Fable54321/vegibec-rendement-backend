@@ -87,9 +87,12 @@ RETURNS void
 LANGUAGE plpgsql
 AS $function$
 DECLARE
+  calculated_session_minutes bigint;
+  calculated_imported_minutes bigint;
   calculated_worked_minutes bigint;
   calculated_holiday_minutes bigint;
   calculated_total bigint;
+  overtime_threshold_minutes bigint;
 BEGIN
   SELECT GREATEST(
     0,
@@ -103,7 +106,7 @@ BEGIN
       0
     )
   )::bigint
-  INTO calculated_worked_minutes
+  INTO calculated_session_minutes
   FROM timesheets.work_sessions ws
   WHERE ws.user_id = target_user_id
     AND ws.end_time IS NOT NULL
@@ -111,6 +114,30 @@ BEGIN
       'week',
       ws.start_time AT TIME ZONE 'America/Toronto'
     )::date = target_week_start;
+
+  SELECT COALESCE(ROUND(SUM(imported.total_hours) * 60), 0)::bigint
+  INTO calculated_imported_minutes
+  FROM timesheets.imported_weekly_hours imported
+  WHERE imported.user_id = target_user_id
+    AND date_trunc('week', imported.week_end)::date = target_week_start;
+
+  -- A user has either detailed sessions or an imported payroll total for a
+  -- week. Prefer detailed sessions when both exist so the summary matches the
+  -- source displayed by the application.
+  calculated_worked_minutes := CASE
+    WHEN calculated_session_minutes > 0 THEN calculated_session_minutes
+    ELSE calculated_imported_minutes
+  END;
+
+  SELECT CASE
+    WHEN users.is_temporary_worker = TRUE THEN 3600
+    ELSE 2400
+  END
+  INTO overtime_threshold_minutes
+  FROM public.users users
+  WHERE users.id = target_user_id;
+
+  overtime_threshold_minutes := COALESCE(overtime_threshold_minutes, 2400);
 
   SELECT COALESCE(SUM(ph.credited_minutes), 0)::bigint
   INTO calculated_holiday_minutes
@@ -164,7 +191,7 @@ BEGIN
     calculated_worked_minutes,
     calculated_holiday_minutes,
     calculated_total,
-    GREATEST(0, calculated_total - 2400),
+    GREATEST(0, calculated_total - overtime_threshold_minutes),
     NOW()
   )
   ON CONFLICT (user_id, week_start)
@@ -240,6 +267,41 @@ ON timesheets.work_sessions
 FOR EACH ROW
 EXECUTE FUNCTION timesheets.sync_user_overtime_week();
 
+CREATE OR REPLACE FUNCTION timesheets.sync_imported_overtime_week()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    PERFORM timesheets.refresh_user_overtime_week(
+      OLD.user_id,
+      date_trunc('week', OLD.week_end)::date
+    );
+  END IF;
+
+  IF TG_OP <> 'DELETE' THEN
+    PERFORM timesheets.refresh_user_overtime_week(
+      NEW.user_id,
+      date_trunc('week', NEW.week_end)::date
+    );
+  END IF;
+
+  RETURN NULL;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS sync_imported_overtime_week
+ON timesheets.imported_weekly_hours;
+
+CREATE TRIGGER sync_imported_overtime_week
+AFTER INSERT OR DELETE OR UPDATE OF
+  user_id,
+  week_end,
+  total_hours
+ON timesheets.imported_weekly_hours
+FOR EACH ROW
+EXECUTE FUNCTION timesheets.sync_imported_overtime_week();
+
 CREATE OR REPLACE FUNCTION timesheets.refresh_overtime_holiday_week(
   target_holiday_date date
 )
@@ -269,6 +331,12 @@ BEGIN
         'week',
         ws.start_time AT TIME ZONE 'America/Toronto'
       )::date = target_week_start
+
+      UNION
+
+      SELECT imported.user_id
+      FROM timesheets.imported_weekly_hours imported
+      WHERE date_trunc('week', imported.week_end)::date = target_week_start
 
       UNION
 
@@ -324,16 +392,38 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $function$
 DECLARE
-  holiday record;
+  target_week record;
 BEGIN
-  FOR holiday IN
-    SELECT ph.holiday_date
+  FOR target_week IN
+    SELECT date_trunc('week', ph.holiday_date)::date AS week_start
     FROM timesheets.public_holidays ph
     WHERE ph.holiday_date >= NEW.created_at::date
+
+    UNION
+
+    SELECT date_trunc(
+      'week',
+      ws.start_time AT TIME ZONE 'America/Toronto'
+    )::date AS week_start
+    FROM timesheets.work_sessions ws
+    WHERE ws.user_id = NEW.id
+      AND ws.end_time IS NOT NULL
+
+    UNION
+
+    SELECT date_trunc('week', imported.week_end)::date AS week_start
+    FROM timesheets.imported_weekly_hours imported
+    WHERE imported.user_id = NEW.id
+
+    UNION
+
+    SELECT ow.week_start
+    FROM timesheets.user_overtime_weeks ow
+    WHERE ow.user_id = NEW.id
   LOOP
     PERFORM timesheets.refresh_user_overtime_week(
       NEW.id,
-      date_trunc('week', holiday.holiday_date)::date
+      target_week.week_start
     );
   END LOOP;
 
@@ -345,7 +435,7 @@ DROP TRIGGER IF EXISTS sync_user_holiday_overtime_weeks
 ON public.users;
 
 CREATE TRIGGER sync_user_holiday_overtime_weeks
-AFTER INSERT OR UPDATE OF uses_worksheet, is_active
+AFTER INSERT OR UPDATE OF uses_worksheet, is_active, is_temporary_worker
 ON public.users
 FOR EACH ROW
 EXECUTE FUNCTION timesheets.sync_user_holiday_overtime_weeks();
@@ -392,6 +482,18 @@ BEGIN
       )::date AS week_start
     FROM timesheets.work_sessions ws
     WHERE ws.end_time IS NOT NULL
+  LOOP
+    PERFORM timesheets.refresh_user_overtime_week(
+      target.user_id,
+      target.week_start
+    );
+  END LOOP;
+
+  FOR target IN
+    SELECT DISTINCT
+      imported.user_id,
+      date_trunc('week', imported.week_end)::date AS week_start
+    FROM timesheets.imported_weekly_hours imported
   LOOP
     PERFORM timesheets.refresh_user_overtime_week(
       target.user_id,

@@ -40,6 +40,13 @@ const run = async () => {
 
       UNION
 
+      SELECT DISTINCT
+        imported.user_id,
+        date_trunc('week', imported.week_end)::date AS week_start
+      FROM timesheets.imported_weekly_hours imported
+
+      UNION
+
       SELECT
         u.id AS user_id,
         date_trunc('week', ph.holiday_date)::date AS week_start
@@ -50,13 +57,11 @@ const run = async () => {
         AND u.created_at::date <= ph.holiday_date
         AND ph.is_active = TRUE
     ),
-    calculated AS (
+    source_minutes AS (
       SELECT
         candidate.user_id,
         candidate.week_start,
-        GREATEST(
-          0,
-          COALESCE((
+        GREATEST(0, COALESCE((
             SELECT SUM(
               COALESCE(
                 ws.duration_minutes,
@@ -70,25 +75,61 @@ const run = async () => {
                 'week',
                 ws.start_time AT TIME ZONE 'America/Toronto'
               )::date = candidate.week_start
-          ), 0)
-        )::bigint AS worked_minutes,
+          ), 0))::bigint AS session_minutes,
+        COALESCE((
+          SELECT ROUND(SUM(imported.total_hours) * 60)
+          FROM timesheets.imported_weekly_hours imported
+          WHERE imported.user_id = candidate.user_id
+            AND date_trunc('week', imported.week_end)::date =
+              candidate.week_start
+        ), 0)::bigint AS imported_minutes,
+        users.is_temporary_worker
+      FROM candidate_weeks candidate
+      JOIN public.users users ON users.id = candidate.user_id
+    ),
+    worked AS (
+      SELECT
+        source.*,
+        CASE
+          WHEN source.session_minutes > 0 THEN source.session_minutes
+          ELSE source.imported_minutes
+        END AS worked_minutes
+      FROM source_minutes source
+    ),
+    calculated AS (
+      SELECT
+        worked.user_id,
+        worked.week_start,
+        worked.worked_minutes,
         COALESCE((
           SELECT SUM(ph.credited_minutes)
           FROM timesheets.public_holidays ph
           WHERE ph.is_active = TRUE
             AND ph.holiday_date BETWEEN
-              candidate.week_start AND candidate.week_start + 6
+              worked.week_start AND worked.week_start + 6
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM public.users holiday_user
+                WHERE holiday_user.id = worked.user_id
+                  AND holiday_user.uses_worksheet = TRUE
+                  AND holiday_user.is_active = TRUE
+                  AND holiday_user.created_at::date <= ph.holiday_date
+              )
+              OR worked.worked_minutes > 0
+            )
             AND NOT EXISTS (
               SELECT 1
               FROM timesheets.work_sessions holiday_session
-              WHERE holiday_session.user_id = candidate.user_id
+              WHERE holiday_session.user_id = worked.user_id
                 AND holiday_session.end_time IS NOT NULL
                 AND (
                   holiday_session.start_time AT TIME ZONE 'America/Toronto'
                 )::date = ph.holiday_date
             )
-        ), 0)::bigint AS holiday_minutes
-      FROM candidate_weeks candidate
+        ), 0)::bigint AS holiday_minutes,
+        worked.is_temporary_worker
+      FROM worked
     )
     SELECT COUNT(*)::text AS mismatch_count
     FROM calculated c
@@ -102,13 +143,16 @@ const run = async () => {
         IS DISTINCT FROM ow.total_minutes
       OR GREATEST(
         0,
-        c.worked_minutes + c.holiday_minutes - 2400
+        c.worked_minutes + c.holiday_minutes - CASE
+          WHEN c.is_temporary_worker = TRUE THEN 3600
+          ELSE 2400
+        END
       )
         IS DISTINCT FROM ow.banked_minutes
   `);
 
   if (verification.rows[0].mismatch_count !== "0") {
-    throw new Error("The overtime backfill did not match existing sessions.");
+    throw new Error("The overtime backfill did not match weekly hour sources.");
   }
 
   const totalVerification = await pool.query<{ mismatch_count: string }>(`
