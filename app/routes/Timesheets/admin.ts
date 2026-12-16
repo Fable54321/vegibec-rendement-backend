@@ -315,17 +315,20 @@ router.get(
       const result = await pool.query(
         `
         SELECT
-          id,
-          user_id,
-          week_end::text AS week_end,
-          total_hours::float AS total_hours,
-          imported_by_user_id,
-          created_at,
-          updated_at
-        FROM timesheets.imported_weekly_hours
-        WHERE user_id = $1
-          AND ($2::date IS NULL OR week_end = $2::date)
-        ORDER BY week_end DESC
+          imported.id,
+          imported.user_id,
+          imported.week_end::text AS week_end,
+          imported.total_hours::float AS total_hours,
+          imported.imported_by_user_id,
+          imported.created_at,
+          imported.updated_at
+        FROM timesheets.imported_weekly_hours imported
+        JOIN public.users imported_user
+          ON imported_user.id = imported.user_id
+        WHERE imported.user_id = $1
+          AND imported_user.uses_worksheet = FALSE
+          AND ($2::date IS NULL OR imported.week_end = $2::date)
+        ORDER BY imported.week_end DESC
         `,
         [userId, weekEnd ?? null],
       );
@@ -365,13 +368,16 @@ router.get(
       const result = await pool.query(
         `
         SELECT
-          user_id,
-          week_end,
-          total_hours::float AS total_hours,
-          created_at,
-          updated_at
-        FROM timesheets.imported_weekly_hours
-        WHERE week_end = $1::date
+          imported.user_id,
+          imported.week_end,
+          imported.total_hours::float AS total_hours,
+          imported.created_at,
+          imported.updated_at
+        FROM timesheets.imported_weekly_hours imported
+        JOIN public.users imported_user
+          ON imported_user.id = imported.user_id
+        WHERE imported.week_end = $1::date
+          AND imported_user.uses_worksheet = FALSE
         `,
         [weekStart],
       );
@@ -447,6 +453,9 @@ router.post(
           JOIN public.foreign_workers_info fwi
             ON LTRIM(TRIM(fwi.matricula::text), '0')
              = LTRIM(TRIM(i.matricula), '0')
+          JOIN public.users imported_user
+            ON imported_user.id = fwi.user_id
+          WHERE imported_user.uses_worksheet = FALSE
         )
         INSERT INTO timesheets.imported_weekly_hours (
           user_id,
