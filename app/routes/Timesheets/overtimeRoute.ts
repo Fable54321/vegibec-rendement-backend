@@ -211,7 +211,7 @@ router.post(
       }
 
       const userId = Number(req.params.userId);
-      const adjustmentMinutes = Number(req.body.adjustment_minutes);
+      const targetTotalMinutes = Number(req.body.target_total_minutes);
       const reason = typeof req.body.reason === "string"
         ? req.body.reason.trim()
         : "";
@@ -221,13 +221,12 @@ router.post(
       }
 
       if (
-        !Number.isInteger(adjustmentMinutes) ||
-        adjustmentMinutes === 0 ||
-        adjustmentMinutes % 60 !== 0 ||
-        Math.abs(adjustmentMinutes) > 10080
+        !Number.isInteger(targetTotalMinutes) ||
+        targetTotalMinutes < 0 ||
+        targetTotalMinutes > 10080
       ) {
         return res.status(400).json({
-          error: "L'ajustement doit contenir entre 1 heure et 21 jours, en heures complètes",
+          error: "Le nouveau solde doit être compris entre 0 et 21 jours",
         });
       }
 
@@ -268,12 +267,12 @@ router.post(
       const currentTotal = Number(
         balanceResult.rows[0]?.total_banked_minutes ?? 0,
       );
-      const newTotal = currentTotal + adjustmentMinutes;
+      const adjustmentMinutes = targetTotalMinutes - currentTotal;
 
-      if (newTotal < 0) {
+      if (adjustmentMinutes === 0) {
         await client.query("ROLLBACK");
         return res.status(400).json({
-          error: "Le retrait dépasse la banque d'heures disponible",
+          error: "Le nouveau solde est identique au solde actuel",
         });
       }
 
@@ -301,7 +300,7 @@ router.post(
 
       return res.status(201).json({
         adjustment: insertResult.rows[0],
-        total_banked_minutes: newTotal,
+        total_banked_minutes: targetTotalMinutes,
       });
     } catch (err) {
       await client.query("ROLLBACK");
