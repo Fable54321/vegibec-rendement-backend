@@ -43,7 +43,10 @@ router.get("/daily-duration", async (req, res) => {
  const result = await pool.query(
   `
   SELECT
-    ( ${dateField} AT TIME ZONE 'America/Toronto')::date AS day,
+    TO_CHAR(
+      ( ${dateField} AT TIME ZONE 'America/Toronto')::date,
+      'YYYY-MM-DD'
+    ) AS day,
 
     SUM(
       COALESCE(
@@ -64,11 +67,14 @@ router.get("/daily-duration", async (req, res) => {
       ) - SUM(COALESCE(ws.lunch_duration, 0))
     ) AS net_minutes,
 
-    SUM(
-      COALESCE(
-        duration_minutes,
-        ROUND(EXTRACT(EPOCH FROM ws.end_time - ws.start_time) / 60)
-      )
+    GREATEST(
+      0,
+      SUM(
+        COALESCE(
+          duration_minutes,
+          ROUND(EXTRACT(EPOCH FROM ws.end_time - ws.start_time) / 60)
+        )
+      ) - SUM(COALESCE(ws.lunch_duration, 0))
     ) / 60.0 AS total_hours
   FROM timesheets.work_sessions ws
   WHERE ${whereClauses.join(" AND ")}
