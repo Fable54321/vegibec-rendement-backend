@@ -42,7 +42,6 @@ router.get("/users/with-worksheet", requireAppRole("time", ["admin", "user", "gu
       FROM users u
       LEFT JOIN user_app_roles uar ON u.id = uar.user_id
       LEFT JOIN apps a ON uar.app_id = a.id
-      WHERE u.uses_worksheet = TRUE
       GROUP BY u.id
       ORDER BY u.name, u.surname
     `);

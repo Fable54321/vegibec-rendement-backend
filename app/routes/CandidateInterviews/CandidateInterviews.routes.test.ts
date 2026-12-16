@@ -24,14 +24,18 @@ function createPublicCandidateApp() {
 
 test("candidate writes require authentication", async () => {
   const app = createPublicCandidateApp();
-  const [interview, photos, practicalTask] = await Promise.all([
+  const [interview, photos, candidateNumber, candidateNote, practicalTask] = await Promise.all([
     request(app).post("/candidate-interviews").send({}),
     request(app).post("/candidate-interviews/photos/append"),
+    request(app).put("/candidate-interviews/roster/42/number").send({ candidate_number: "77" }),
+    request(app).put("/candidate-interviews/roster/42/note").send({ note: "Test" }),
     request(app).post("/candidate-interviews/practical-tasks").send({}),
   ]);
 
   assert.equal(interview.status, 401);
   assert.equal(photos.status, 401);
+  assert.equal(candidateNumber.status, 401);
+  assert.equal(candidateNote.status, 401);
   assert.equal(practicalTask.status, 401);
 });
 

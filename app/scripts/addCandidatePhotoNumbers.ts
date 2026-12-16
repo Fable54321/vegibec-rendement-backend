@@ -9,7 +9,10 @@ async function migrate() {
       ALTER TABLE candidates_interviews.candidates_info
         ADD COLUMN IF NOT EXISTS candidate_number varchar(20);
 
-      CREATE UNIQUE INDEX IF NOT EXISTS candidates_info_candidate_number_key
+      ALTER TABLE candidates_interviews.candidates_info
+        DROP CONSTRAINT IF EXISTS candidates_info_candidate_number_key;
+      DROP INDEX IF EXISTS candidates_interviews.candidates_info_candidate_number_key;
+      CREATE INDEX IF NOT EXISTS candidates_info_candidate_number_idx
         ON candidates_interviews.candidates_info (candidate_number)
         WHERE candidate_number IS NOT NULL;
 

@@ -27,6 +27,8 @@
     "migrate:candidate-interview-sections": "ts-node app/scripts/addCandidateInterviewSections.ts",
     "migrate:candidate-interview-unassigned": "ts-node app/scripts/allowUnassignedCandidateInterviews.ts",
     "migrate:candidate-photo-unassigned": "ts-node app/scripts/allowUnassignedCandidatePhotos.ts",
+    "migrate:candidate-number-duplicates": "ts-node app/scripts/allowDuplicateCandidateNumbers.ts",
+    "repair:candidate-photo-assignments": "ts-node app/scripts/repairCandidatePhotoAssignments.ts",
     "migrate:candidate-recovery-uploads": "ts-node app/scripts/createCandidateRecoveryUploads.ts",
     "migrate:candidate-recovery-anonymous": "ts-node app/scripts/allowAnonymousCandidateRecoveryUploads.ts",
     "migrate:candidate-interviews-public": "ts-node app/scripts/allowPublicCandidateInterviews.ts",

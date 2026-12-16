@@ -111,14 +111,21 @@ const safeRecoveryFilename = (value: string) => {
 export function numberedRecoveryFilename(filename: string, suffix: number) {
   if (suffix <= 0) return filename;
   const extensionIndex = filename.toLocaleLowerCase().lastIndexOf(".zip");
-  const stem = extensionIndex === filename.length - 4
-    ? filename.slice(0, extensionIndex)
-    : filename;
-  const extension = extensionIndex === filename.length - 4 ? filename.slice(extensionIndex) : "";
+  const stem =
+    extensionIndex === filename.length - 4
+      ? filename.slice(0, extensionIndex)
+      : filename;
+  const extension =
+    extensionIndex === filename.length - 4
+      ? filename.slice(extensionIndex)
+      : "";
   return `${stem}-${suffix}${extension}`;
 }
 
-const publicRecoveryUpload = ({ s3_key: _s3Key, ...row }: RecoveryUploadRow) => ({
+const publicRecoveryUpload = ({
+  s3_key: _s3Key,
+  ...row
+}: RecoveryUploadRow) => ({
   ...row,
   file_size: Number(row.file_size),
 });
@@ -265,7 +272,10 @@ const numberOption = (
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 };
 
-export function validateAnswer(question: QuestionRow, value: unknown): string | null {
+export function validateAnswer(
+  question: QuestionRow,
+  value: unknown,
+): string | null {
   if (isEmptyAnswer(value)) {
     return null;
   }
@@ -351,7 +361,9 @@ export function validatePracticalTaskAnswer(value: unknown): string | null {
     : "La note doit être comprise entre 1 et 5.";
 }
 
-export function normalizePracticalTaskDescription(value: unknown): string | null {
+export function normalizePracticalTaskDescription(
+  value: unknown,
+): string | null {
   if (typeof value !== "string") return null;
   const description = value.trim();
   return description.length > 0 && description.length <= 300
@@ -506,37 +518,46 @@ router.get("/questions", async (_req, res) => {
 });
 
 router.post("/recovery-uploads/prepare", async (req, res) => {
-  const clientUploadId = typeof req.body?.client_upload_id === "string"
-    ? req.body.client_upload_id.trim()
-    : "";
-  const tabletLabel = typeof req.body?.tablet_label === "string"
-    ? req.body.tablet_label.trim()
-    : "";
-  const rawFilename = typeof req.body?.filename === "string"
-    ? req.body.filename.trim()
-    : "";
+  const clientUploadId =
+    typeof req.body?.client_upload_id === "string"
+      ? req.body.client_upload_id.trim()
+      : "";
+  const tabletLabel =
+    typeof req.body?.tablet_label === "string"
+      ? req.body.tablet_label.trim()
+      : "";
+  const rawFilename =
+    typeof req.body?.filename === "string" ? req.body.filename.trim() : "";
   const fileSize = Number(req.body?.file_size);
   const fileCount = Number(req.body?.file_count);
 
   if (!UUID_PATTERN.test(clientUploadId)) {
-    return res.status(400).json({ error: "Identifiant de transfert invalide." });
+    return res
+      .status(400)
+      .json({ error: "Identifiant de transfert invalide." });
   }
   if (tabletLabel.length > 100) {
-    return res.status(400).json({ error: "Le nom de la tablette est trop long." });
+    return res
+      .status(400)
+      .json({ error: "Le nom de la tablette est trop long." });
   }
   if (
     !Number.isSafeInteger(fileSize) ||
     fileSize <= 0 ||
     fileSize > MAX_RECOVERY_UPLOAD_BYTES
   ) {
-    return res.status(400).json({ error: "L’archive doit avoir une taille maximale de 250 Mo." });
+    return res
+      .status(400)
+      .json({ error: "L’archive doit avoir une taille maximale de 250 Mo." });
   }
   if (
     !Number.isSafeInteger(fileCount) ||
     fileCount <= 0 ||
     fileCount > MAX_RECOVERY_UPLOAD_FILES
   ) {
-    return res.status(400).json({ error: "Le dossier contient trop de fichiers." });
+    return res
+      .status(400)
+      .json({ error: "Le dossier contient trop de fichiers." });
   }
 
   const requestedFilename = safeRecoveryFilename(rawFilename);
@@ -567,10 +588,9 @@ router.post("/recovery-uploads/prepare", async (req, res) => {
         [clientUploadId, tabletLabel, fileSize, fileCount],
       );
     } else {
-      await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
-        ["candidate-recovery-filenames"],
-      );
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [
+        "candidate-recovery-filenames",
+      ]);
       let suffix = 0;
       for (;;) {
         filename = numberedRecoveryFilename(requestedFilename, suffix);
@@ -588,7 +608,15 @@ router.post("/recovery-uploads/prepare", async (req, res) => {
            s3_key, file_size, file_count, status
          ) VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, 'pending')
          RETURNING id::text`,
-        [clientUploadId, req.user?.id ?? null, tabletLabel, filename, s3Key, fileSize, fileCount],
+        [
+          clientUploadId,
+          req.user?.id ?? null,
+          tabletLabel,
+          filename,
+          s3Key,
+          fileSize,
+          fileCount,
+        ],
       );
       id = inserted.rows[0].id;
     }
@@ -607,7 +635,9 @@ router.post("/recovery-uploads/prepare", async (req, res) => {
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     console.error("Unable to prepare candidate recovery upload:", error);
-    return res.status(500).json({ error: "Impossible de préparer l’envoi du dossier." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de préparer l’envoi du dossier." });
   } finally {
     client.release();
   }
@@ -636,7 +666,9 @@ router.post("/recovery-uploads/:id/complete", async (req, res) => {
 
     const metadata = await getObjectMetadataFromS3(upload.s3_key);
     if (metadata.contentLength !== Number(upload.file_size)) {
-      return res.status(400).json({ error: "Le transfert du dossier est incomplet." });
+      return res
+        .status(400)
+        .json({ error: "Le transfert du dossier est incomplet." });
     }
 
     await pool.query(
@@ -648,7 +680,9 @@ router.post("/recovery-uploads/:id/complete", async (req, res) => {
     return res.json({ ready: true });
   } catch (error) {
     console.error("Unable to complete candidate recovery upload:", error);
-    return res.status(500).json({ error: "Impossible de confirmer l’envoi du dossier." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de confirmer l’envoi du dossier." });
   }
 });
 
@@ -656,7 +690,7 @@ const requireCandidateAdmin = requireAppRole("main", ["admin"]);
 router.use((req, res, next) =>
   isPublicCandidateResultsRequest(req.method, req.originalUrl)
     ? next()
-    : requireCandidateAdmin(req, res, next)
+    : requireCandidateAdmin(req, res, next),
 );
 
 router.get("/recovery-uploads", async (_req, res) => {
@@ -684,7 +718,9 @@ router.get("/recovery-uploads", async (_req, res) => {
     });
   } catch (error) {
     console.error("Unable to list candidate recovery uploads:", error);
-    return res.status(500).json({ error: "Impossible de charger les archives reçues." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de charger les archives reçues." });
   }
 });
 
@@ -712,7 +748,9 @@ router.get("/recovery-uploads/:id/download", async (req, res) => {
     return res.json({ url });
   } catch (error) {
     console.error("Unable to download candidate recovery upload:", error);
-    return res.status(500).json({ error: "Impossible de télécharger cette archive." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de télécharger cette archive." });
   }
 });
 
@@ -721,13 +759,15 @@ router.post("/practical-tasks", async (req, res) => {
     return res.status(401).json({ error: "Non authentifié." });
   }
 
-  const id = typeof req.body?.id === "string" && UUID_PATTERN.test(req.body.id)
-    ? req.body.id
-    : null;
+  const id =
+    typeof req.body?.id === "string" && UUID_PATTERN.test(req.body.id)
+      ? req.body.id
+      : null;
   const description = normalizePracticalTaskDescription(req.body?.description);
   if (!id || !description) {
     return res.status(400).json({
-      error: "L’exercice pratique doit avoir un identifiant valide et une description de 300 caractères ou moins.",
+      error:
+        "L’exercice pratique doit avoir un identifiant valide et une description de 300 caractères ou moins.",
     });
   }
 
@@ -738,7 +778,9 @@ router.post("/practical-tasks", async (req, res) => {
       "SELECT pg_advisory_xact_lock(hashtext('candidates_interviews.practical_tasks'))",
     );
 
-    const existing = await client.query<PracticalTaskRow & { is_active: boolean }>(
+    const existing = await client.query<
+      PracticalTaskRow & { is_active: boolean }
+    >(
       `
         SELECT
           pt.id,
@@ -947,8 +989,8 @@ router.get("/roster", async (req, res) => {
     req.query.view === "results"
       ? candidateResultsColumns
       : req.query.view === "picker"
-      ? candidatePickerColumns
-      : candidateProfileColumns;
+        ? candidatePickerColumns
+        : candidateProfileColumns;
   try {
     const result = await pool.query<RosterRow>(`
       SELECT ${columns}, numbers.candidate_number, ${rosterFacePhoto}, ${rosterCompletedSections}
@@ -967,6 +1009,8 @@ router.get("/roster", async (req, res) => {
       .json({ error: "Impossible de charger la liste des candidats." });
   }
 });
+
+
 
 router.get("/roster/:id", async (req, res) => {
   const id = Number(req.params.id);
@@ -1028,6 +1072,84 @@ router.get("/roster/:id/photos", async (req, res) => {
   }
 });
 
+router.put("/roster/:id/number", async (req, res) => {
+  if (!req.user?.id) {
+    return res.status(401).json({ error: "Utilisateur non authentifié." });
+  }
+
+  const candidateId = Number(req.params.id);
+  const candidateNumber =
+    typeof req.body?.candidate_number === "string"
+      ? req.body.candidate_number.trim()
+      : "";
+  if (!/^\d+$/.test(req.params.id) || !isCandidateId(candidateId)) {
+    return res.status(400).json({ error: "Identifiant du candidat invalide." });
+  }
+  if (!candidateNumber || candidateNumber.length > 20) {
+    return res.status(400).json({ error: "Le numéro du candidat est invalide." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const candidateResult = await client.query<{ candidate_number: string | null }>(
+      `
+        SELECT candidate_number
+        FROM candidates_interviews.candidates_info
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [candidateId],
+    );
+    if (!candidateResult.rows[0]) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Candidat introuvable." });
+    }
+
+    await client.query(
+      `UPDATE candidates_interviews.candidates_info
+       SET candidate_number = $1
+       WHERE id = $2`,
+      [candidateNumber, candidateId],
+    );
+
+    await client.query(
+      `UPDATE candidates_interviews.candidate_shared_notes
+       SET candidate_number = $1, updated_at = now()
+       WHERE candidate_id = $2`,
+      [candidateNumber, candidateId],
+    );
+
+    const repairedPhotos = await client.query<{ id: number }>(
+      `
+        UPDATE candidates_interviews.candidate_pictures
+        SET candidate_id = $1,
+            submitted_candidate_number = $2,
+            assignment_issue = NULL
+        WHERE candidate_id = $1
+           OR (candidate_id IS NULL AND submitted_candidate_id = $1)
+        RETURNING id
+      `,
+      [candidateId, candidateNumber],
+    );
+
+    await client.query("COMMIT");
+    return res.json({
+      candidate_id: candidateId,
+      candidate_number: candidateNumber,
+      repaired_photo_count: repairedPhotos.rowCount ?? 0,
+    });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Error updating candidate number:", error);
+    return res.status(500).json({
+      error: "Impossible de modifier le numéro du candidat.",
+    });
+  } finally {
+    client.release();
+  }
+});
+
 router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
   const candidateId = Number(req.params.id);
   const photoId = Number(req.params.photoId);
@@ -1062,7 +1184,9 @@ router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
     const photo = databaseRowsBefore.find((row) => row.id === photoId);
     if (!photo) {
       await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Photo introuvable pour ce candidat." });
+      return res
+        .status(404)
+        .json({ error: "Photo introuvable pour ce candidat." });
     }
 
     console.info("Candidate face photo update started", {
@@ -1154,7 +1278,9 @@ router.put("/roster/:id/photos/:photoId/face", async (req, res) => {
       { candidateId, photoId, databaseRowsBefore },
       error,
     );
-    return res.status(500).json({ error: "Impossible de modifier la photo de face." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de modifier la photo de face." });
   } finally {
     client.release();
   }
@@ -1195,10 +1321,9 @@ router.get("/candidates", async (req, res) => {
           LEFT JOIN latest_interviews interview ON interview.candidate_id = profile.id
           WHERE NOT profile.is_blacklisted
         ), candidates AS (
-          SELECT DISTINCT ON (candidate_number) *
+          SELECT *
           FROM numbered_candidates
           WHERE candidate_number IS NOT NULL
-          ORDER BY candidate_number, interview_id DESC NULLS LAST
         )
         SELECT
           candidate.interview_id,
@@ -1210,7 +1335,7 @@ router.get("/candidates", async (req, res) => {
           COALESCE(gallery.photo_keys, ARRAY[]::text[]) AS photo_keys
         FROM candidates candidate
         LEFT JOIN candidates_interviews.candidate_shared_notes note
-          ON note.candidate_number = candidate.candidate_number
+          ON note.candidate_id = candidate.candidate_id
         LEFT JOIN LATERAL (
           SELECT array_agg(photo.s3_key ORDER BY photo.photo_group, photo.position, photo.id) AS photo_keys
           FROM (${candidateGallery}) photo
@@ -1244,61 +1369,50 @@ router.get("/candidates", async (req, res) => {
   }
 });
 
-router.put("/candidates/:candidateNumber/note", async (req, res) => {
+router.put("/roster/:id/note", async (req, res) => {
   if (!req.user?.id) {
     return res.status(401).json({ error: "Utilisateur non authentifié." });
   }
 
-  const candidateNumber =
-    typeof req.params.candidateNumber === "string"
-      ? req.params.candidateNumber.trim()
-      : "";
+  const candidateId = Number(req.params.id);
   const note = typeof req.body?.note === "string" ? req.body.note.trim() : null;
-
-  if (!candidateNumber || candidateNumber.length > 20) {
-    return res
-      .status(400)
-      .json({ error: "Le numÃ©ro du candidat est invalide." });
+  if (!/^\d+$/.test(req.params.id) || !isCandidateId(candidateId)) {
+    return res.status(400).json({ error: "Identifiant du candidat invalide." });
   }
   if (note === null || note.length > 10000) {
-    return res
-      .status(400)
-      .json({ error: "La note doit contenir au maximum 10 000 caractÃ¨res." });
+    return res.status(400).json({
+      error: "La note doit contenir au maximum 10 000 caractères.",
+    });
   }
 
   try {
-    const candidate = await pool.query(
-      `
-        SELECT 1
-        FROM candidates_interviews.candidates_info candidate
-        WHERE candidate.candidate_number = $1
-        LIMIT 1
-      `,
-      [candidateNumber],
-    );
-
-    if (!candidate.rowCount) {
-      return res.status(404).json({ error: "Candidat introuvable." });
-    }
-
-    const result = await pool.query<{ note: string; updated_at: Date }>(
+    const result = await pool.query<{
+      candidate_number: string | null;
+      note: string;
+      updated_at: Date;
+    }>(
       `
         INSERT INTO candidates_interviews.candidate_shared_notes (
-          candidate_number,
-          note
+          candidate_id, candidate_number, note
         )
-        VALUES ($1, $2)
-        ON CONFLICT (candidate_number)
+        SELECT id, candidate_number, $2
+        FROM candidates_interviews.candidates_info
+        WHERE id = $1
+        ON CONFLICT (candidate_id)
         DO UPDATE SET
+          candidate_number = EXCLUDED.candidate_number,
           note = EXCLUDED.note,
           updated_at = now()
-        RETURNING note, updated_at
+        RETURNING candidate_number, note, updated_at
       `,
-      [candidateNumber, note],
+      [candidateId, note],
     );
-
+    if (!result.rows[0]) {
+      return res.status(404).json({ error: "Candidat introuvable." });
+    }
     return res.json({
-      candidate_number: candidateNumber,
+      candidate_id: candidateId,
+      candidate_number: result.rows[0].candidate_number,
       note: result.rows[0].note,
       updated_at: result.rows[0].updated_at,
     });
@@ -1307,6 +1421,55 @@ router.put("/candidates/:candidateNumber/note", async (req, res) => {
     return res
       .status(500)
       .json({ error: "Impossible d'enregistrer la note du candidat." });
+  }
+});
+
+// Compatibility for tablets that still identify notes by number. When a
+// number is shared, apply the legacy note to every matching candidate.
+router.put("/candidates/:candidateNumber/note", async (req, res) => {
+  if (!req.user?.id) {
+    return res.status(401).json({ error: "Utilisateur non authentifié." });
+  }
+  const candidateNumber = req.params.candidateNumber.trim();
+  const note = typeof req.body?.note === "string" ? req.body.note.trim() : null;
+  if (!candidateNumber || candidateNumber.length > 20) {
+    return res.status(400).json({ error: "Le numéro du candidat est invalide." });
+  }
+  if (note === null || note.length > 10000) {
+    return res.status(400).json({
+      error: "La note doit contenir au maximum 10 000 caractères.",
+    });
+  }
+
+  try {
+    const result = await pool.query<{ candidate_id: number; updated_at: Date }>(
+      `
+        INSERT INTO candidates_interviews.candidate_shared_notes (
+          candidate_id, candidate_number, note
+        )
+        SELECT id, candidate_number, $2
+        FROM candidates_interviews.candidates_info
+        WHERE candidate_number = $1
+        ON CONFLICT (candidate_id)
+        DO UPDATE SET note = EXCLUDED.note, updated_at = now()
+        RETURNING candidate_id, updated_at
+      `,
+      [candidateNumber, note],
+    );
+    if (!result.rowCount) {
+      return res.status(404).json({ error: "Candidat introuvable." });
+    }
+    return res.json({
+      candidate_number: candidateNumber,
+      updated_candidate_ids: result.rows.map((row) => row.candidate_id),
+      note,
+      updated_at: result.rows[0].updated_at,
+    });
+  } catch (error) {
+    console.error("Error saving candidate note by number:", error);
+    return res.status(500).json({
+      error: "Impossible d'enregistrer la note du candidat.",
+    });
   }
 });
 
@@ -1325,7 +1488,9 @@ router.delete("/photos/all", async (req, res) => {
       FOR UPDATE
     `);
 
-    await Promise.all(pictures.rows.map(({ s3_key }) => deleteObjectFromS3(s3_key)));
+    await Promise.all(
+      pictures.rows.map(({ s3_key }) => deleteObjectFromS3(s3_key)),
+    );
     await client.query(`
       UPDATE candidates_interviews.candidates_interviews
       SET picture_id = NULL
@@ -1353,7 +1518,9 @@ router.delete("/photos/all", async (req, res) => {
   } catch (error) {
     await client.query("ROLLBACK");
     console.error("Error deleting all candidate photos:", error);
-    return res.status(500).json({ error: "Impossible de supprimer toutes les photos." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de supprimer toutes les photos." });
   } finally {
     client.release();
   }
@@ -1400,7 +1567,9 @@ router.post(
       userId: uploaderId,
       path: req.path,
       candidateNumber:
-        candidateNumber && candidateNumber.length <= 20 ? candidateNumber : null,
+        candidateNumber && candidateNumber.length <= 20
+          ? candidateNumber
+          : null,
       candidateNumberLength: candidateNumber.length,
       clientSubmissionId: UUID_PATTERN.test(clientSubmissionId)
         ? clientSubmissionId
@@ -1452,7 +1621,8 @@ router.post(
     }
     if (
       candidateId === null &&
-      (!candidateName || candidateName.length > MAX_MANUAL_CANDIDATE_NAME_LENGTH)
+      (!candidateName ||
+        candidateName.length > MAX_MANUAL_CANDIDATE_NAME_LENGTH)
     ) {
       return rejectCandidatePhotoUpload(
         res,
@@ -1510,8 +1680,11 @@ router.post(
         if (numberMatches.rows.length > 1) {
           await client.query("ROLLBACK");
           return rejectCandidatePhotoUpload(
-            res, 409, "ambiguous_candidate_name",
-            "Plusieurs candidats portent ce nom et ce numéro.", uploadLogContext,
+            res,
+            409,
+            "ambiguous_candidate_name",
+            "Plusieurs candidats portent ce nom et ce numéro.",
+            uploadLogContext,
           );
         }
         candidate = numberMatches.rows[0];
@@ -1543,7 +1716,12 @@ router.post(
                 ) VALUES ($1, $2, $3, $4, true)
                 RETURNING id, candidate_number, is_manual_entry
               `,
-              [manualName.surname, manualName.name, MANUAL_CANDIDATE_COMMENT, candidateNumber],
+              [
+                manualName.surname,
+                manualName.name,
+                MANUAL_CANDIDATE_COMMENT,
+                candidateNumber,
+              ],
             );
             candidate = created.rows[0];
           }
@@ -1564,45 +1742,15 @@ router.post(
       let resolvedCandidateId: number | null = candidate.id;
       let assignmentIssue: string | null = null;
 
-      if (
-        assignNumber &&
-        candidate.candidate_number !== null &&
-        candidate.candidate_number !== candidateNumber
-      ) {
-        // Preserve the photo without guessing which candidate is correct. An
-        // administrator can reconcile the submitted number/name afterwards.
-        resolvedCandidateId = null;
-        assignmentIssue = "candidate_already_has_another_number";
-      }
-
-      if (
-        resolvedCandidateId !== null &&
-        (assignNumber || candidateId === null) &&
-        candidate.candidate_number === null
-      ) {
-        const numberOwner = await client.query<{ id: number }>(
-          `
-            SELECT id
-            FROM candidates_interviews.candidates_info
-            WHERE candidate_number = $1 AND id <> $2
-            LIMIT 1
-          `,
-          [candidateNumber, candidate.id],
-        );
-        if (numberOwner.rows.length) {
-          resolvedCandidateId = null;
-          assignmentIssue = "candidate_number_conflict";
-        }
-      }
-
       let storageSubmissionId = clientSubmissionId;
       let previous = await client.query<{
         id: number;
         candidate_id: number | null;
+        submitted_candidate_id: number | null;
         assignment_issue: string | null;
       }>(
         `
-      SELECT id, candidate_id, assignment_issue
+      SELECT id, candidate_id, submitted_candidate_id, assignment_issue
       FROM candidates_interviews.candidate_pictures
       WHERE client_submission_id = $1
       ORDER BY display_order
@@ -1633,10 +1781,11 @@ router.post(
         previous = await client.query<{
           id: number;
           candidate_id: number | null;
+          submitted_candidate_id: number | null;
           assignment_issue: string | null;
         }>(
           `
-            SELECT id, candidate_id, assignment_issue
+            SELECT id, candidate_id, submitted_candidate_id, assignment_issue
             FROM candidates_interviews.candidate_pictures
             WHERE client_submission_id = $1
             ORDER BY display_order
@@ -1646,12 +1795,37 @@ router.post(
       }
 
       if (previous.rows.length) {
+        const canRepairPreviousAssignment =
+          candidateId !== null &&
+          previous.rows.every(
+            (picture) =>
+              (picture.candidate_id === null &&
+                picture.submitted_candidate_id === candidate.id) ||
+              picture.candidate_id === candidate.id,
+          );
+        if (canRepairPreviousAssignment) {
+          await client.query(
+            `
+              UPDATE candidates_interviews.candidate_pictures
+              SET candidate_id = $1,
+                  submitted_candidate_number = $2,
+                  assignment_issue = $3
+              WHERE client_submission_id = $4
+            `,
+            [candidate.id, candidateNumber, assignmentIssue, storageSubmissionId],
+          );
+          previous.rows = previous.rows.map((picture) => ({
+            ...picture,
+            candidate_id: candidate.id,
+            assignment_issue: assignmentIssue,
+          }));
+        }
         await client.query("COMMIT");
         const pictureIds = previous.rows.map((picture) => picture.id);
         const storedCandidateId = previous.rows[0].candidate_id;
         return res.status(200).json({
           candidate_id: storedCandidateId,
-          candidate_number: candidateNumber,
+          candidate_number: candidate.candidate_number,
           is_manual_entry: candidate.is_manual_entry,
           assignment_status:
             storedCandidateId === null ? "unassigned" : "assigned",
@@ -1663,8 +1837,9 @@ router.post(
 
       if (
         resolvedCandidateId !== null &&
+        assignmentIssue === null &&
         (assignNumber || candidateId === null) &&
-        candidate.candidate_number === null
+        candidate.candidate_number !== candidateNumber
       ) {
         await client.query(
           `UPDATE candidates_interviews.candidates_info
@@ -1761,7 +1936,7 @@ router.post(
 
       return res.status(201).json({
         candidate_id: resolvedCandidateId,
-        candidate_number: candidateNumber,
+        candidate_number: candidate.candidate_number,
         is_manual_entry: candidate.is_manual_entry,
         assignment_status:
           resolvedCandidateId === null ? "unassigned" : "assigned",
@@ -1776,15 +1951,6 @@ router.post(
         table?: string;
         constraint?: string;
       };
-      if (conflict?.code === "23505" && conflict.table === "candidates_info") {
-        return rejectCandidatePhotoUpload(
-          res,
-          409,
-          "candidate_number_unique_conflict",
-          "Ce numéro est déjà attribué à un autre candidat.",
-          uploadLogContext,
-        );
-      }
       if (
         conflict?.code === "23505" &&
         conflict.constraint === "candidate_pictures_submission_order_key"
@@ -1811,8 +1977,6 @@ router.post(
     }
   },
 );
-
-
 
 type CompletedInterviewRow = {
   id: number | string;
@@ -2021,7 +2185,9 @@ const incompleteInterviewGroupingCtes = `
   )
 `;
 
-export const incompleteInterviewGroupsSelect = (where = "WHERE NOT COALESCE(candidate.is_blacklisted, FALSE)") => `
+export const incompleteInterviewGroupsSelect = (
+  where = "WHERE NOT COALESCE(candidate.is_blacklisted, FALSE)",
+) => `
   ${incompleteInterviewGroupingCtes}
   SELECT
     'incomplete-' || incomplete.latest_interview_id::text AS id,
@@ -2157,17 +2323,21 @@ router.get("/incomplete/:id", async (req, res) => {
     ]);
     const interview = interviewResult.rows[0];
     if (!interview) {
-      return res.status(404).json({ error: "Entrevue incomplète introuvable." });
+      return res
+        .status(404)
+        .json({ error: "Entrevue incomplète introuvable." });
     }
     return res.set("Cache-Control", "no-store").json({
       interview: {
-        ...await publicCompletedInterview(interview),
+        ...(await publicCompletedInterview(interview)),
         answers: answersResult.rows,
       },
     });
   } catch (error) {
     console.error("Error loading an incomplete grouped interview:", error);
-    return res.status(500).json({ error: "Impossible de charger cette entrevue." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de charger cette entrevue." });
   }
 });
 
@@ -2178,29 +2348,44 @@ router.put("/roster/:id/decision", async (req, res) => {
   }
 
   const decision = req.body?.decision;
-  if (!(["taken", "not_taken", "blacklisted"] as unknown[]).includes(decision)) {
+  if (
+    !(["taken", "not_taken", "blacklisted"] as unknown[]).includes(decision)
+  ) {
     return res.status(400).json({ error: "D\u00e9cision invalide." });
   }
   // A comment belongs only to the "not taken" decision. Blacklisting never
   // requires or stores a reason.
-  const rawComment = decision === "not_taken" ? req.body?.not_taken_comment : undefined;
+  const rawComment =
+    decision === "not_taken" ? req.body?.not_taken_comment : undefined;
   if (rawComment != null && typeof rawComment !== "string") {
-    return res.status(400).json({ error: "Le commentaire doit \u00eatre du texte." });
+    return res
+      .status(400)
+      .json({ error: "Le commentaire doit \u00eatre du texte." });
   }
   const comment = typeof rawComment === "string" ? rawComment.trim() : "";
   if (comment.length > 5000 || comment.includes("\0")) {
-    return res.status(400).json({ error: "Le commentaire est invalide ou d\u00e9passe 5 000 caract\u00e8res." });
+    return res
+      .status(400)
+      .json({
+        error:
+          "Le commentaire est invalide ou d\u00e9passe 5 000 caract\u00e8res.",
+      });
   }
 
   const isBlacklisted = decision === "blacklisted";
   const isTaken = decision === "taken";
   const notTakenComment = decision === "not_taken" ? comment : null;
   const rawUpdatedAt = req.body?.updated_at;
-  const parsedUpdatedAt = rawUpdatedAt == null
-    ? new Date()
-    : typeof rawUpdatedAt === "string" ? new Date(rawUpdatedAt) : null;
+  const parsedUpdatedAt =
+    rawUpdatedAt == null
+      ? new Date()
+      : typeof rawUpdatedAt === "string"
+        ? new Date(rawUpdatedAt)
+        : null;
   if (!parsedUpdatedAt || Number.isNaN(parsedUpdatedAt.getTime())) {
-    return res.status(400).json({ error: "La date de la d\u00e9cision est invalide." });
+    return res
+      .status(400)
+      .json({ error: "La date de la d\u00e9cision est invalide." });
   }
   const decisionUpdatedAt = parsedUpdatedAt.toISOString();
 
@@ -2212,7 +2397,8 @@ router.put("/roster/:id/decision", async (req, res) => {
       not_taken_comment: string | null;
       decision_updated_at: string;
     };
-    const result = await pool.query<DecisionRow>(`
+    const result = await pool.query<DecisionRow>(
+      `
       UPDATE candidates_interviews.candidates_info
       SET is_blacklisted = $2,
           is_taken = $3,
@@ -2221,12 +2407,21 @@ router.put("/roster/:id/decision", async (req, res) => {
       WHERE id = $1
         AND (decision_updated_at IS NULL OR decision_updated_at <= $5::timestamptz)
       RETURNING id, is_blacklisted, is_taken, not_taken_comment, decision_updated_at::text
-    `, [candidateId, isBlacklisted, isTaken, notTakenComment, decisionUpdatedAt]);
-    const current = result.rows[0] ?? (await pool.query<DecisionRow>(`
+    `,
+      [candidateId, isBlacklisted, isTaken, notTakenComment, decisionUpdatedAt],
+    );
+    const current =
+      result.rows[0] ??
+      (
+        await pool.query<DecisionRow>(
+          `
       SELECT id, is_blacklisted, is_taken, not_taken_comment, decision_updated_at::text
       FROM candidates_interviews.candidates_info
       WHERE id = $1
-    `, [candidateId])).rows[0];
+    `,
+          [candidateId],
+        )
+      ).rows[0];
     if (!current) {
       return res.status(404).json({ error: "Candidat introuvable." });
     }
@@ -2248,7 +2443,10 @@ router.get("/results/:id", async (req, res) => {
 
   try {
     const [interviewResult, answersResult] = await Promise.all([
-      pool.query<CompletedInterviewRow>(completedInterviewGroupsSelect("WHERE candidate.id = $1"), [candidateId]),
+      pool.query<CompletedInterviewRow>(
+        completedInterviewGroupsSelect("WHERE candidate.id = $1"),
+        [candidateId],
+      ),
       pool.query<{
         id: number;
         question_id: number | null;
@@ -2257,7 +2455,8 @@ router.get("/results/:id", async (req, res) => {
         section_name: string;
         section_code: string;
         value: unknown;
-      }>(`
+      }>(
+        `
         ${completedInterviewGroupingCtes}
         SELECT
           answer.id,
@@ -2277,36 +2476,51 @@ router.get("/results/:id", async (req, res) => {
           AND COALESCE(question.section_id, task.section_id) = required.id
         ORDER BY required.display_order,
           COALESCE(question.display_order, task.display_order), answer.id
-      `, [candidateId]),
+      `,
+        [candidateId],
+      ),
     ]);
     const interview = interviewResult.rows[0];
     if (!interview) {
-      return res.status(404).json({ error: "Les trois sections ne sont pas encore terminées." });
+      return res
+        .status(404)
+        .json({ error: "Les trois sections ne sont pas encore terminées." });
     }
     return res.set("Cache-Control", "no-store").json({
       interview: {
-        ...await publicCompletedInterview(interview),
+        ...(await publicCompletedInterview(interview)),
         answers: answersResult.rows,
       },
     });
   } catch (error) {
     console.error("Error loading a completed grouped interview:", error);
-    return res.status(500).json({ error: "Impossible de charger ce résultat d’entrevue." });
+    return res
+      .status(500)
+      .json({ error: "Impossible de charger ce résultat d’entrevue." });
   }
 });
 
 router.get("/:id", async (req, res) => {
   const interviewId = Number(req.params.id);
-  if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(interviewId) || interviewId < 1) {
-    return res.status(400).json({ error: "Identifiant d\u2019entrevue invalide." });
+  if (
+    !/^\d+$/.test(req.params.id) ||
+    !Number.isSafeInteger(interviewId) ||
+    interviewId < 1
+  ) {
+    return res
+      .status(400)
+      .json({ error: "Identifiant d\u2019entrevue invalide." });
   }
 
   try {
     const [interviewResult, answersResult] = await Promise.all([
-      pool.query<CompletedInterviewRow>(`
+      pool.query<CompletedInterviewRow>(
+        `
         ${completedInterviewSelect}
         WHERE interview.id = $1
-      `, [interviewId]),
+      `,
+        [interviewId],
+      ),
       pool.query<{
         id: number;
         question_id: number | null;
@@ -2314,7 +2528,8 @@ router.get("/:id", async (req, res) => {
         question_text: string;
         section_name: string;
         value: unknown;
-      }>(`
+      }>(
+        `
         SELECT
           answer.id,
           answer.question_id,
@@ -2336,7 +2551,9 @@ router.get("/:id", async (req, res) => {
           COALESCE(question_section.display_order, task_section.display_order),
           COALESCE(question.display_order, task.display_order),
           answer.id
-      `, [interviewId]),
+      `,
+        [interviewId],
+      ),
     ]);
 
     const interview = interviewResult.rows[0];
@@ -2345,7 +2562,7 @@ router.get("/:id", async (req, res) => {
     }
     return res.set("Cache-Control", "no-store").json({
       interview: {
-        ...await publicCompletedInterview(interview),
+        ...(await publicCompletedInterview(interview)),
         answers: answersResult.rows,
       },
     });
@@ -2418,7 +2635,10 @@ router.post("/", async (req, res) => {
     candidateFieldErrors.client_submission_id =
       "L'identifiant de soumission est invalide.";
   }
-  if (sectionCode && (sectionCode.length > 100 || !/^[a-z0-9_-]+$/.test(sectionCode))) {
+  if (
+    sectionCode &&
+    (sectionCode.length > 100 || !/^[a-z0-9_-]+$/.test(sectionCode))
+  ) {
     candidateFieldErrors.section_code = "La section d’entrevue est invalide.";
   }
 
@@ -2477,10 +2697,9 @@ router.post("/", async (req, res) => {
     // Serialise retries before creating a manual candidate. Without this lock,
     // simultaneous offline retries can create two candidates before the unique
     // client submission ID prevents the second interview insert.
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
-      [clientSubmissionId],
-    );
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [
+      clientSubmissionId,
+    ]);
 
     const existingInterview = await findSavedInterview();
     if (
@@ -2511,15 +2730,15 @@ router.post("/", async (req, res) => {
       if (rosterMatch.rows.length !== 1) {
         await client.query("ROLLBACK");
         return res.status(422).json({
-          error: "Candidat introuvable. Sélectionnez le candidat dans la liste.",
+          error:
+            "Candidat introuvable. Sélectionnez le candidat dans la liste.",
         });
       }
     } else {
       const submittedName = normalizedCandidateName(firstName, lastName);
-      await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
-        [`manual-candidate:${submittedName}`],
-      );
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", [
+        `manual-candidate:${submittedName}`,
+      ]);
       rosterMatch = await client.query<InterviewCandidate>(
         `SELECT id, surname AS first_name, name AS last_name
          FROM candidates_interviews.candidates_info
@@ -2543,7 +2762,8 @@ router.post("/", async (req, res) => {
       if (rosterMatch.rows.length !== 1) {
         await client.query("ROLLBACK");
         return res.status(422).json({
-          error: "Candidat introuvable ou ambigu. Sélectionnez le candidat dans la liste.",
+          error:
+            "Candidat introuvable ou ambigu. Sélectionnez le candidat dans la liste.",
         });
       }
     }
@@ -2655,25 +2875,44 @@ router.post("/", async (req, res) => {
     ]);
     if (sectionCode && !validSectionCodes.has(sectionCode)) {
       await client.query("ROLLBACK");
-      return res.status(400).json({ error: "Cette section d’entrevue n’est pas active." });
+      return res
+        .status(400)
+        .json({ error: "Cette section d’entrevue n’est pas active." });
     }
 
-    const submittedSectionCodes = new Set([
-      ...[...answersByQuestionId.keys()].map((id) => questionsResult.rows.find((item) => item.id === id)?.section_code),
-      ...[...answersByPracticalTaskId.keys()].map((id) => practicalTasksResult.rows.find((item) => item.id === id)?.section_code),
-    ].filter((code): code is string => Boolean(code)));
-    if (!sectionCode && (
-      validSectionCodes.size !== 3
-      || [...validSectionCodes].some((code) => !submittedSectionCodes.has(code))
-    )) {
+    const submittedSectionCodes = new Set(
+      [
+        ...[...answersByQuestionId.keys()].map(
+          (id) =>
+            questionsResult.rows.find((item) => item.id === id)?.section_code,
+        ),
+        ...[...answersByPracticalTaskId.keys()].map(
+          (id) =>
+            practicalTasksResult.rows.find((item) => item.id === id)
+              ?.section_code,
+        ),
+      ].filter((code): code is string => Boolean(code)),
+    );
+    if (
+      !sectionCode &&
+      (validSectionCodes.size !== 3 ||
+        [...validSectionCodes].some((code) => !submittedSectionCodes.has(code)))
+    ) {
       await client.query("ROLLBACK");
-      return res.status(400).json({ error: "Sélectionnez la section correspondant à cette entrevue." });
+      return res
+        .status(400)
+        .json({
+          error: "Sélectionnez la section correspondant à cette entrevue.",
+        });
     }
 
     for (const questionId of answersByQuestionId.keys()) {
-      const question = questionsResult.rows.find((item) => item.id === questionId);
+      const question = questionsResult.rows.find(
+        (item) => item.id === questionId,
+      );
       if (sectionCode && question?.section_code !== sectionCode) {
-        fieldErrors[String(questionId)] = "Cette réponse appartient à une autre section.";
+        fieldErrors[String(questionId)] =
+          "Cette réponse appartient à une autre section.";
       }
     }
     for (const taskId of answersByPracticalTaskId.keys()) {
@@ -2683,7 +2922,9 @@ router.post("/", async (req, res) => {
       }
     }
 
-    for (const question of questionsResult.rows.filter((item) => !sectionCode || item.section_code === sectionCode)) {
+    for (const question of questionsResult.rows.filter(
+      (item) => !sectionCode || item.section_code === sectionCode,
+    )) {
       const validationError = validateAnswer(
         question,
         answersByQuestionId.get(question.id),
@@ -2692,7 +2933,9 @@ router.post("/", async (req, res) => {
       if (validationError) fieldErrors[String(question.id)] = validationError;
     }
 
-    for (const task of practicalTasksResult.rows.filter((item) => !sectionCode || item.section_code === sectionCode)) {
+    for (const task of practicalTasksResult.rows.filter(
+      (item) => !sectionCode || item.section_code === sectionCode,
+    )) {
       const validationError = validatePracticalTaskAnswer(
         answersByPracticalTaskId.get(task.id),
       );

@@ -13,24 +13,30 @@ async function migrate(): Promise<void> {
         ALTER COLUMN created_by DROP NOT NULL;
 
       CREATE TABLE IF NOT EXISTS candidates_interviews.candidate_shared_notes (
-        candidate_number varchar(20) PRIMARY KEY,
+        candidate_id integer UNIQUE
+          REFERENCES candidates_interviews.candidates_info(id) ON DELETE CASCADE,
+        candidate_number varchar(20) NOT NULL,
         note text NOT NULL DEFAULT '',
         updated_at timestamptz NOT NULL DEFAULT now(),
         CHECK (char_length(note) <= 10000)
       );
 
       INSERT INTO candidates_interviews.candidate_shared_notes (
+        candidate_id,
         candidate_number,
         note,
         updated_at
       )
-      SELECT DISTINCT ON (candidate_number)
-        candidate_number,
-        note,
-        updated_at
-      FROM candidates_interviews.candidate_notes
-      ORDER BY candidate_number, updated_at DESC
-      ON CONFLICT (candidate_number) DO NOTHING;
+      SELECT DISTINCT ON (candidate.id)
+        candidate.id,
+        note.candidate_number,
+        note.note,
+        note.updated_at
+      FROM candidates_interviews.candidate_notes note
+      JOIN candidates_interviews.candidates_info candidate
+        ON candidate.candidate_number = note.candidate_number
+      ORDER BY candidate.id, note.updated_at DESC
+      ON CONFLICT (candidate_id) DO NOTHING;
     `);
     await client.query("COMMIT");
     console.log("Public candidate interview storage is ready.");

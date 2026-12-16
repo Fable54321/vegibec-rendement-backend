@@ -36,6 +36,8 @@ test("allows only read-only candidate result routes without authentication", () 
   const protectedRequests = [
     ["POST", "/candidate-interviews"],
     ["POST", "/candidate-interviews/photos/append"],
+    ["PUT", "/candidate-interviews/roster/42/number"],
+    ["PUT", "/candidate-interviews/roster/42/note"],
     ["PUT", "/candidate-interviews/roster/42/decision"],
     ["GET", "/candidate-interviews/roster?view=picker"],
     ["GET", "/candidate-interviews/candidates"],
