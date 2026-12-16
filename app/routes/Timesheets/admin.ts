@@ -284,6 +284,158 @@ router.post(
   },
 );
 
+//EXCEL IMPORT SECTION
+
+router.get(
+  "/weekly-hours/imported",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      const weekStart = req.query.week_start;
+
+      if (
+        typeof weekStart !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(weekStart)
+      ) {
+        return res.status(400).json({
+          error: "Date de début de semaine invalide",
+        });
+      }
+
+      const result = await pool.query(
+        `
+        SELECT
+          user_id,
+          week_start,
+          total_hours::float AS total_hours,
+          created_at,
+          updated_at
+        FROM timesheets.imported_weekly_hours
+        WHERE week_start = $1::date
+        `,
+        [weekStart],
+      );
+
+      return res.json({
+        success: true,
+        entries: result.rows,
+      });
+
+    } catch (err) {
+      console.error("Error fetching imported weekly hours:", err);
+
+      return res.status(500).json({
+        error: "Erreur serveur",
+      });
+    }
+  },
+);
+
+router.post(
+  "/weekly-hours/import",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({
+          error: "Non autorisé",
+        });
+      }
+
+      const { entries } = req.body;
+
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return res.status(400).json({
+          error: "Aucune donnée à importer",
+        });
+      }
+
+      for (const entry of entries) {
+        if (
+          !entry ||
+          typeof entry.matricula !== "string" ||
+          !/^\d+$/.test(entry.matricula.trim()) ||
+          typeof entry.week_start !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(entry.week_start) ||
+          typeof entry.total_hours !== "number" ||
+          !Number.isFinite(entry.total_hours) ||
+          entry.total_hours < 0 ||
+          entry.total_hours > 168
+        ) {
+          return res.status(400).json({
+            error: "Données d'importation invalides",
+          });
+        }
+      }
+
+      const result = await pool.query(
+        `
+        WITH imported AS (
+          SELECT *
+          FROM jsonb_to_recordset($1::jsonb) AS x(
+            matricula TEXT,
+            week_start DATE,
+            total_hours NUMERIC
+          )
+        ),
+        matched AS (
+          SELECT
+            fwi.user_id,
+            i.week_start,
+            i.total_hours
+          FROM imported i
+          JOIN public.foreign_workers_info fwi
+            ON LTRIM(TRIM(fwi.matricula::text), '0')
+             = LTRIM(TRIM(i.matricula), '0')
+        )
+        INSERT INTO timesheets.imported_weekly_hours (
+          user_id,
+          week_start,
+          total_hours,
+          imported_by_user_id
+        )
+        SELECT
+          m.user_id,
+          m.week_start,
+          m.total_hours,
+          $2
+        FROM matched m
+        WHERE NOT EXISTS (
+          SELECT 1
+          FROM timesheets.work_sessions ws
+          WHERE ws.user_id = m.user_id
+            AND (
+              ws.start_time AT TIME ZONE 'America/Toronto'
+            )::date >= m.week_start
+            AND (
+              ws.start_time AT TIME ZONE 'America/Toronto'
+            )::date < m.week_start + 7
+        )
+        ON CONFLICT (user_id, week_start)
+        DO NOTHING
+        RETURNING *
+        `,
+        [JSON.stringify(entries), req.user.id],
+      );
+
+      return res.json({
+        success: true,
+        received_count: entries.length,
+        imported_count: result.rowCount,
+        skipped_count: entries.length - (result.rowCount ?? 0),
+        imported: result.rows,
+      });
+
+    } catch (err) {
+      console.error("Error importing weekly hours:", err);
+
+      return res.status(500).json({
+        error: "Erreur lors de l'importation des heures",
+      });
+    }
+  },
+);
+
 
 router.patch(
   "/blocks/:blockId/users/:userId",
