@@ -146,6 +146,7 @@ const run = async () => {
         ELSE GREATEST(
           0,
           c.worked_minutes + c.holiday_minutes - CASE
+            WHEN c.user_id = 118 THEN 3000
             WHEN c.is_temporary_worker = TRUE THEN 3600
             ELSE 2400
           END

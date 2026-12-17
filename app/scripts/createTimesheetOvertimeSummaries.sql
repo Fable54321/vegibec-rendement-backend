@@ -158,6 +158,7 @@ BEGIN
 
   SELECT
     CASE
+      WHEN users.id = 118 THEN 3000
       WHEN users.is_temporary_worker = TRUE THEN 3600
       ELSE 2400
     END,
