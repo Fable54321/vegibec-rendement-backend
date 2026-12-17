@@ -342,10 +342,7 @@ router.get(
           imported.created_at,
           imported.updated_at
         FROM timesheets.imported_weekly_hours imported
-        JOIN public.users imported_user
-          ON imported_user.id = imported.user_id
         WHERE imported.user_id = $1
-          AND imported_user.uses_worksheet = FALSE
           AND ($2::date IS NULL OR imported.week_end = $2::date)
         ORDER BY imported.week_end DESC
         `,
@@ -392,10 +389,7 @@ router.get(
           imported.created_at,
           imported.updated_at
         FROM timesheets.imported_weekly_hours imported
-        JOIN public.users imported_user
-          ON imported_user.id = imported.user_id
         WHERE imported.week_end = $1::date
-          AND imported_user.uses_worksheet = FALSE
         `,
         [weekEnd],
       );
@@ -437,8 +431,8 @@ router.post(
       for (const entry of entries) {
         if (
           !entry ||
-          typeof entry.matricula !== "string" ||
-          !/^\d+$/.test(entry.matricula.trim()) ||
+          typeof entry.payroll_number !== "string" ||
+          !/^\d+$/.test(entry.payroll_number.trim()) ||
           !isValidWeekEnd(entry.week_end) ||
           typeof entry.total_hours !== "number" ||
           !Number.isFinite(entry.total_hours) ||
@@ -456,7 +450,7 @@ router.post(
         WITH imported AS (
           SELECT *
           FROM jsonb_to_recordset($1::jsonb) AS x(
-            matricula TEXT,
+            payroll_number TEXT,
             week_end DATE,
             total_hours NUMERIC
           )
@@ -481,14 +475,12 @@ router.post(
         ),
         matched AS (
           SELECT DISTINCT
-            u.id AS user_id,
+            p.user_id,
             i.week_end,
             i.total_hours
           FROM imported i
           JOIN unique_payroll_users p
-            ON p.payroll_number = LTRIM(TRIM(i.matricula), '0')
-          JOIN public.users u ON u.id = p.user_id
-          WHERE u.uses_worksheet = FALSE
+            ON p.payroll_number = LTRIM(TRIM(i.payroll_number), '0')
         )
         INSERT INTO timesheets.imported_weekly_hours (
           user_id,
