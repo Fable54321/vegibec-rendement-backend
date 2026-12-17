@@ -211,6 +211,88 @@ router.get(
 );
 
 router.get(
+  "/value",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        WITH adjustments AS (
+          SELECT
+            user_id,
+            SUM(adjustment_minutes) AS adjustment_minutes
+          FROM timesheets.user_overtime_adjustments
+          GROUP BY user_id
+        ),
+        balances AS (
+          SELECT
+            u.id AS user_id,
+            GREATEST(
+              0,
+              COALESCE(ot.total_banked_minutes, 0)
+              + COALESCE(a.adjustment_minutes, 0)
+            ) AS banked_minutes,
+            s.hourly_wage
+          FROM public.users u
+          LEFT JOIN timesheets.user_overtime_totals ot
+            ON ot.user_id = u.id
+          LEFT JOIN adjustments a
+            ON a.user_id = u.id
+          LEFT JOIN timesheets.salaries s
+            ON s.user_id = u.id
+          WHERE u.uses_worksheet = true
+        )
+        SELECT
+          COALESCE(SUM(banked_minutes), 0)
+            AS total_banked_minutes,
+
+          COALESCE(SUM(banked_minutes), 0) / 60.0
+            AS total_banked_hours,
+
+          ROUND(
+            COALESCE(
+              SUM(banked_minutes / 60.0 * hourly_wage),
+              0
+            ),
+            2
+          ) AS total_banked_value,
+
+          COUNT(*) FILTER (
+            WHERE banked_minutes > 0
+            AND hourly_wage IS NULL
+          ) AS employees_missing_salary,
+
+          COALESCE(
+            SUM(banked_minutes) FILTER (
+              WHERE hourly_wage IS NULL
+            ),
+            0
+          ) AS unvalued_banked_minutes
+
+        FROM balances
+        WHERE banked_minutes > 0
+      `);
+
+      const row = result.rows[0];
+
+      return res.json({
+        total_banked_minutes: Number(row.total_banked_minutes),
+        total_banked_hours: Number(row.total_banked_hours),
+        total_banked_value: Number(row.total_banked_value),
+        employees_missing_salary: Number(row.employees_missing_salary),
+        unvalued_banked_minutes: Number(row.unvalued_banked_minutes),
+        currency: "CAD",
+      });
+    } catch (err) {
+      console.error("Error fetching overtime value:", err);
+
+      return res.status(500).json({
+        error: "Impossible de calculer la valeur des heures en banque",
+      });
+    }
+  },
+);
+
+router.get(
   "/:userId",
   requireAppRole("time", ["admin", "dev"]),
   async (req, res) => {
