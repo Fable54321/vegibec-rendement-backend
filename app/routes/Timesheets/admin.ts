@@ -658,12 +658,94 @@ router.post(
         [JSON.stringify(entries), req.user.id],
       );
 
+      const conflicts = await pool.query(
+        `
+        WITH incoming AS (
+          SELECT *
+          FROM jsonb_to_recordset($1::jsonb) AS x(
+            payroll_number TEXT,
+            week_end DATE,
+            total_hours NUMERIC
+          )
+        ),
+        payroll_users AS (
+          SELECT
+            u.id AS user_id,
+            NULLIF(LTRIM(COALESCE(
+              NULLIF(TRIM(u.employee_number), ''),
+              NULLIF(TRIM(fwi.matricula), '')
+            ), '0'), '') AS payroll_number
+          FROM public.users u
+          LEFT JOIN public.foreign_workers_info fwi
+            ON fwi.user_id = u.id
+        ),
+        unique_payroll_users AS (
+          SELECT payroll_number, MIN(user_id) AS user_id
+          FROM payroll_users
+          WHERE payroll_number IS NOT NULL
+          GROUP BY payroll_number
+          HAVING COUNT(DISTINCT user_id) = 1
+        ),
+        matched AS (
+          SELECT DISTINCT
+            payroll_user.user_id,
+            incoming.payroll_number,
+            incoming.week_end
+          FROM incoming
+          JOIN unique_payroll_users payroll_user
+            ON payroll_user.payroll_number =
+              LTRIM(TRIM(incoming.payroll_number), '0')
+        )
+        SELECT
+          matched.user_id,
+          users.name,
+          users.surname,
+          matched.payroll_number,
+          matched.week_end::text AS week_end,
+          sessions.session_minutes,
+          ROUND(imported.total_hours * 60)::bigint AS imported_minutes
+        FROM matched
+        JOIN public.users users ON users.id = matched.user_id
+        JOIN timesheets.imported_weekly_hours imported
+          ON imported.user_id = matched.user_id
+          AND imported.week_end = matched.week_end
+        CROSS JOIN LATERAL (
+          SELECT GREATEST(
+            0,
+            COALESCE(SUM(
+              COALESCE(
+                ws.duration_minutes,
+                ROUND(EXTRACT(EPOCH FROM ws.end_time - ws.start_time) / 60)
+              ) - COALESCE(ws.lunch_duration, 0)
+            ), 0)
+          )::bigint AS session_minutes
+          FROM timesheets.work_sessions ws
+          WHERE ws.user_id = matched.user_id
+            AND ws.end_time IS NOT NULL
+            AND (ws.start_time AT TIME ZONE 'America/Toronto')::date
+              BETWEEN matched.week_end - 6 AND matched.week_end
+        ) sessions
+        LEFT JOIN timesheets.weekly_hours_source_choices choice
+          ON choice.user_id = matched.user_id
+          AND choice.week_start = date_trunc(
+            'week',
+            matched.week_end
+          )::date
+        WHERE sessions.session_minutes > 0
+          AND imported.total_hours > 0
+          AND choice.source IS NULL
+        ORDER BY matched.week_end DESC, users.surname, users.name
+        `,
+        [JSON.stringify(entries)],
+      );
+
       return res.json({
         success: true,
         received_count: entries.length,
         imported_count: result.rowCount,
         skipped_count: entries.length - (result.rowCount ?? 0),
         imported: result.rows,
+        source_conflicts: conflicts.rows,
       });
 
     } catch (err) {
