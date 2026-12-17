@@ -17,50 +17,59 @@ const parseDateInput = (value: unknown): Date | null => {
 
 
 
-router.get("/users/with-worksheet", requireAppRole("time", ["admin", "user", "guest", "dev"]), async (req, res) => {
-  try {
-    const result = await pool.query(`
-      SELECT 
-        u.id,
-        u.username,
-        u.email,
-        u.name,
-        u.surname,
-        u.is_active,
-        u.is_temporary_worker,
-        u.uses_worksheet,
-        fwi.matricula,
-        COALESCE(
-          json_agg(
-            json_build_object(
-              'app_id', a.id,
-              'slug', a.slug,
-              'role', uar.role
-            )
-          ) FILTER (WHERE a.id IS NOT NULL),
-          '[]'
-        ) AS app_roles
-      FROM users u
-      LEFT JOIN public.foreign_workers_info fwi ON u.id = fwi.user_id
-      LEFT JOIN user_app_roles uar ON u.id = uar.user_id
-      LEFT JOIN apps a ON uar.app_id = a.id
-      GROUP BY u.id, fwi.matricula
-      ORDER BY u.surname, u.name
-    `);
+router.get(
+  "/users/with-worksheet",
+  requireAppRole("time", ["admin", "user", "guest", "dev"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT 
+          u.id,
+          u.username,
+          u.email,
+          u.name,
+          u.surname,
+          u.is_active,
+          u.is_temporary_worker,
+          u.uses_worksheet,
+          u.employee_number,
+          fwi.matricula,
+          COALESCE(
+            NULLIF(TRIM(u.employee_number), ''),
+            NULLIF(TRIM(fwi.matricula), '')
+          ) AS payroll_number,
+          COALESCE(
+            json_agg(
+              json_build_object(
+                'app_id', a.id,
+                'slug', a.slug,
+                'role', uar.role
+              )
+            ) FILTER (WHERE a.id IS NOT NULL),
+            '[]'
+          ) AS app_roles
+        FROM users u
+        LEFT JOIN public.foreign_workers_info fwi ON u.id = fwi.user_id
+        LEFT JOIN user_app_roles uar ON u.id = uar.user_id
+        LEFT JOIN apps a ON uar.app_id = a.id
+        GROUP BY u.id, fwi.matricula
+        ORDER BY u.surname, u.name
+      `);
 
-    return res.json({
-      success: true,
-      users: result.rows,
-    });
-  } catch (err) {
-    console.error("Error fetching users with worksheet:", err);
+      return res.json({
+        success: true,
+        users: result.rows,
+      });
+    } catch (err) {
+      console.error("Error fetching users with worksheet:", err);
 
-    return res.status(500).json({
-      success: false,
-      message: "Server error",
-    });
+      return res.status(500).json({
+        success: false,
+        message: "Server error",
+      });
+    }
   }
-});
+);
 
 
 router.get(
@@ -289,6 +298,17 @@ router.post(
 
 //EXCEL IMPORT SECTION
 
+const isValidWeekEnd = (value: unknown): value is string => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value &&
+    date.getUTCDay() === 0;
+};
+
+
 router.get(
   "/weekly-hours/imported/users/:userId",
   requireAppRole("time", ["admin", "dev"]),
@@ -304,11 +324,7 @@ router.get(
       }
 
       if (
-        weekEnd !== undefined &&
-        (
-          typeof weekEnd !== "string" ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(weekEnd)
-        )
+        weekEnd !== undefined && !isValidWeekEnd(weekEnd)
       ) {
         return res.status(400).json({
           error: "Date de fin de semaine invalide",
@@ -357,14 +373,13 @@ router.get(
   requireAppRole("time", ["admin", "dev"]),
   async (req, res) => {
     try {
-      const weekStart = req.query.week_end;
+      const weekEnd = req.query.week_end;
 
       if (
-        typeof weekStart !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(weekStart)
+        !isValidWeekEnd(weekEnd)
       ) {
         return res.status(400).json({
-          error: "Date de début de semaine invalide",
+          error: "Date de fin de semaine invalide",
         });
       }
 
@@ -382,7 +397,7 @@ router.get(
         WHERE imported.week_end = $1::date
           AND imported_user.uses_worksheet = FALSE
         `,
-        [weekStart],
+        [weekEnd],
       );
 
       return res.json({
@@ -424,8 +439,7 @@ router.post(
           !entry ||
           typeof entry.matricula !== "string" ||
           !/^\d+$/.test(entry.matricula.trim()) ||
-          typeof entry.week_end !== "string" ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(entry.week_end) ||
+          !isValidWeekEnd(entry.week_end) ||
           typeof entry.total_hours !== "number" ||
           !Number.isFinite(entry.total_hours) ||
           entry.total_hours < 0 ||
@@ -447,18 +461,34 @@ router.post(
             total_hours NUMERIC
           )
         ),
-        matched AS (
+        payroll_users AS (
           SELECT
-            fwi.user_id,
+            u.id AS user_id,
+            NULLIF(LTRIM(COALESCE(
+              NULLIF(TRIM(u.employee_number), ''),
+              NULLIF(TRIM(fwi.matricula), '')
+            ), '0'), '') AS payroll_number
+          FROM public.users u
+          LEFT JOIN public.foreign_workers_info fwi
+            ON fwi.user_id = u.id
+        ),
+        unique_payroll_users AS (
+          SELECT payroll_number, MIN(user_id) AS user_id
+          FROM payroll_users
+          WHERE payroll_number IS NOT NULL
+          GROUP BY payroll_number
+          HAVING COUNT(DISTINCT user_id) = 1
+        ),
+        matched AS (
+          SELECT DISTINCT
+            u.id AS user_id,
             i.week_end,
             i.total_hours
           FROM imported i
-          JOIN public.foreign_workers_info fwi
-            ON LTRIM(TRIM(fwi.matricula::text), '0')
-             = LTRIM(TRIM(i.matricula), '0')
-          JOIN public.users imported_user
-            ON imported_user.id = fwi.user_id
-          WHERE imported_user.uses_worksheet = FALSE
+          JOIN unique_payroll_users p
+            ON p.payroll_number = LTRIM(TRIM(i.matricula), '0')
+          JOIN public.users u ON u.id = p.user_id
+          WHERE u.uses_worksheet = FALSE
         )
         INSERT INTO timesheets.imported_weekly_hours (
           user_id,
@@ -478,10 +508,7 @@ router.post(
           WHERE ws.user_id = m.user_id
             AND (
               ws.start_time AT TIME ZONE 'America/Toronto'
-            )::date >= m.week_end
-            AND (
-              ws.start_time AT TIME ZONE 'America/Toronto'
-            )::date < m.week_end + 7
+            )::date BETWEEN (m.week_end - 6) AND m.week_end
         )
         ON CONFLICT (user_id, week_end)
         DO NOTHING
