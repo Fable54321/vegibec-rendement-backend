@@ -239,7 +239,7 @@ router.get(
             ON a.user_id = u.id
           LEFT JOIN timesheets.salaries s
             ON s.user_id = u.id
-          WHERE u.uses_worksheet = true
+          WHERE u.is_active = true
         )
         SELECT
           COALESCE(SUM(banked_minutes), 0)
@@ -258,7 +258,7 @@ router.get(
 
           COUNT(*) FILTER (
             WHERE banked_minutes > 0
-            AND hourly_wage IS NULL
+              AND hourly_wage IS NULL
           ) AS employees_missing_salary,
 
           COALESCE(
