@@ -223,18 +223,14 @@ router.post(
       if (
         !Number.isInteger(targetTotalMinutes) ||
         targetTotalMinutes < 0 ||
-        targetTotalMinutes > 10080
+        targetTotalMinutes > 180000
       ) {
         return res.status(400).json({
-          error: "Le nouveau solde doit être compris entre 0 et 21 jours",
+          error: "Le nouveau solde doit être compris entre 0 et 3000 heures",
         });
       }
 
-      if (reason.length < 3 || reason.length > 500) {
-        return res.status(400).json({
-          error: "La raison doit contenir entre 3 et 500 caractères",
-        });
-      }
+     
 
       await client.query("BEGIN");
 

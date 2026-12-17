@@ -83,7 +83,12 @@ const run = async () => {
             AND date_trunc('week', imported.week_end)::date =
               candidate.week_start
         ), 0)::bigint AS imported_minutes,
-        users.is_temporary_worker
+        users.is_temporary_worker,
+        EXISTS (
+          SELECT 1
+          FROM public.foreign_workers_info fwi
+          WHERE fwi.user_id = users.id
+        ) AS is_foreign_worker
       FROM candidate_weeks candidate
       JOIN public.users users ON users.id = candidate.user_id
     ),
@@ -128,7 +133,8 @@ const run = async () => {
                 )::date = ph.holiday_date
             )
         ), 0)::bigint AS holiday_minutes,
-        worked.is_temporary_worker
+        worked.is_temporary_worker,
+        worked.is_foreign_worker
       FROM worked
     )
     SELECT COUNT(*)::text AS mismatch_count
@@ -141,13 +147,16 @@ const run = async () => {
       OR c.holiday_minutes IS DISTINCT FROM ow.holiday_minutes
       OR c.worked_minutes + c.holiday_minutes
         IS DISTINCT FROM ow.total_minutes
-      OR GREATEST(
-        0,
-        c.worked_minutes + c.holiday_minutes - CASE
-          WHEN c.is_temporary_worker = TRUE THEN 3600
-          ELSE 2400
-        END
-      )
+      OR CASE
+        WHEN c.is_foreign_worker = TRUE AND c.user_id <> 118 THEN 0
+        ELSE GREATEST(
+          0,
+          c.worked_minutes + c.holiday_minutes - CASE
+            WHEN c.is_temporary_worker = TRUE THEN 3600
+            ELSE 2400
+          END
+        )
+      END
         IS DISTINCT FROM ow.banked_minutes
   `);
 
