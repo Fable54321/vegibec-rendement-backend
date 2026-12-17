@@ -136,6 +136,81 @@ router.get("/", async (req, res) => {
 });
 
 router.get(
+  "/totals",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        WITH adjustments AS (
+          SELECT
+            user_id,
+            SUM(adjustment_minutes) AS adjustment_minutes
+          FROM timesheets.user_overtime_adjustments
+          GROUP BY user_id
+        )
+        SELECT
+          u.id AS user_id,
+
+          COALESCE(
+            ot.total_banked_minutes, 0
+          ) AS calculated_banked_minutes,
+
+          COALESCE(
+            a.adjustment_minutes, 0
+          ) AS manual_adjustment_minutes,
+
+          GREATEST(
+            0,
+            COALESCE(ot.total_banked_minutes, 0)
+            + COALESCE(a.adjustment_minutes, 0)
+          ) AS total_banked_minutes
+
+        FROM public.users u
+
+        LEFT JOIN timesheets.user_overtime_totals ot
+          ON ot.user_id = u.id
+
+        LEFT JOIN adjustments a
+          ON a.user_id = u.id
+      `);
+
+      const users = result.rows.map((row) => ({
+        user_id: Number(row.user_id),
+        calculated_banked_minutes: Number(
+          row.calculated_banked_minutes
+        ),
+        manual_adjustment_minutes: Number(
+          row.manual_adjustment_minutes
+        ),
+        total_banked_minutes: Number(
+          row.total_banked_minutes
+        ),
+        total_banked_hours:
+          Number(row.total_banked_minutes) / 60,
+      }));
+
+      const grandTotalMinutes = users.reduce(
+        (total, user) => total + user.total_banked_minutes,
+        0,
+      );
+
+      return res.json({
+        users,
+        grand_total_banked_minutes: grandTotalMinutes,
+        grand_total_banked_hours: grandTotalMinutes / 60,
+      });
+
+    } catch (err) {
+      console.error("Error fetching overtime totals:", err);
+
+      return res.status(500).json({
+        error: "Erreur serveur",
+      });
+    }
+  },
+);
+
+router.get(
   "/:userId",
   requireAppRole("time", ["admin", "dev"]),
   async (req, res) => {
