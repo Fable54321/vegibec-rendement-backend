@@ -409,6 +409,163 @@ router.get(
   },
 );
 
+router.get(
+  "/weekly-hours/source-choice/users/:userId",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    try {
+      const userId = Number(req.params.userId);
+      const weekEnd = req.query.week_end;
+
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "ID utilisateur invalide" });
+      }
+
+      if (!isValidWeekEnd(weekEnd)) {
+        return res.status(400).json({
+          error: "Date de fin de semaine invalide",
+        });
+      }
+
+      const result = await pool.query(
+        `
+        SELECT choice.source
+        FROM timesheets.weekly_hours_source_choices choice
+        WHERE choice.user_id = $1
+          AND choice.week_start = date_trunc('week', $2::date)::date
+        `,
+        [userId, weekEnd],
+      );
+
+      return res.json({
+        user_id: userId,
+        week_end: weekEnd,
+        source: result.rows[0]?.source ?? null,
+      });
+    } catch (err) {
+      console.error("Error fetching weekly hours source choice:", err);
+      return res.status(500).json({
+        error: "Impossible de récupérer la source des heures",
+      });
+    }
+  },
+);
+
+router.put(
+  "/weekly-hours/source-choice/users/:userId",
+  requireAppRole("time", ["admin", "dev"]),
+  async (req, res) => {
+    const client = await pool.connect();
+
+    try {
+      if (!req.user) {
+        return res.status(401).json({ error: "Non autorisé" });
+      }
+
+      const userId = Number(req.params.userId);
+      const { week_end: weekEnd, source } = req.body;
+
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(400).json({ error: "ID utilisateur invalide" });
+      }
+
+      if (!isValidWeekEnd(weekEnd)) {
+        return res.status(400).json({
+          error: "Date de fin de semaine invalide",
+        });
+      }
+
+      if (source !== "sessions" && source !== "imported") {
+        return res.status(400).json({ error: "Source d'heures invalide" });
+      }
+
+      await client.query("BEGIN");
+
+      const totals = await client.query(
+        `
+        SELECT
+          GREATEST(0, COALESCE((
+            SELECT SUM(
+              COALESCE(
+                ws.duration_minutes,
+                ROUND(EXTRACT(EPOCH FROM ws.end_time - ws.start_time) / 60)
+              ) - COALESCE(ws.lunch_duration, 0)
+            )
+            FROM timesheets.work_sessions ws
+            WHERE ws.user_id = $1
+              AND ws.end_time IS NOT NULL
+              AND date_trunc(
+                'week',
+                ws.start_time AT TIME ZONE 'America/Toronto'
+              )::date = date_trunc('week', $2::date)::date
+          ), 0))::bigint AS session_minutes,
+          COALESCE((
+            SELECT ROUND(SUM(imported.total_hours) * 60)
+            FROM timesheets.imported_weekly_hours imported
+            WHERE imported.user_id = $1
+              AND date_trunc('week', imported.week_end)::date =
+                date_trunc('week', $2::date)::date
+          ), 0)::bigint AS imported_minutes
+        `,
+        [userId, weekEnd],
+      );
+
+      const sessionMinutes = Number(totals.rows[0]?.session_minutes ?? 0);
+      const importedMinutes = Number(totals.rows[0]?.imported_minutes ?? 0);
+
+      if (sessionMinutes <= 0 || importedMinutes <= 0) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Les deux sources doivent contenir des heures",
+        });
+      }
+
+      await client.query(
+        `
+        INSERT INTO timesheets.weekly_hours_source_choices (
+          user_id,
+          week_start,
+          source,
+          selected_by_user_id,
+          updated_at
+        )
+        VALUES (
+          $1,
+          date_trunc('week', $2::date)::date,
+          $3,
+          $4,
+          NOW()
+        )
+        ON CONFLICT (user_id, week_start)
+        DO UPDATE SET
+          source = EXCLUDED.source,
+          selected_by_user_id = EXCLUDED.selected_by_user_id,
+          updated_at = NOW()
+        `,
+        [userId, weekEnd, source, req.user.id],
+      );
+
+      await client.query("COMMIT");
+
+      return res.json({
+        user_id: userId,
+        week_end: weekEnd,
+        source,
+        session_minutes: sessionMinutes,
+        imported_minutes: importedMinutes,
+      });
+    } catch (err) {
+      await client.query("ROLLBACK");
+      console.error("Error saving weekly hours source choice:", err);
+      return res.status(500).json({
+        error: "Impossible d'enregistrer la source des heures",
+      });
+    } finally {
+      client.release();
+    }
+  },
+);
+
 router.post(
   "/weekly-hours/import",
   requireAppRole("time", ["admin", "dev"]),
@@ -494,14 +651,6 @@ router.post(
           m.total_hours,
           $2
         FROM matched m
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM timesheets.work_sessions ws
-          WHERE ws.user_id = m.user_id
-            AND (
-              ws.start_time AT TIME ZONE 'America/Toronto'
-            )::date BETWEEN (m.week_end - 6) AND m.week_end
-        )
         ON CONFLICT (user_id, week_end)
         DO NOTHING
         RETURNING *

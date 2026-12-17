@@ -83,6 +83,12 @@ const run = async () => {
             AND date_trunc('week', imported.week_end)::date =
               candidate.week_start
         ), 0)::bigint AS imported_minutes,
+        (
+          SELECT choice.source
+          FROM timesheets.weekly_hours_source_choices choice
+          WHERE choice.user_id = candidate.user_id
+            AND choice.week_start = candidate.week_start
+        ) AS source_choice,
         users.is_temporary_worker
       FROM candidate_weeks candidate
       JOIN public.users users ON users.id = candidate.user_id
@@ -91,6 +97,10 @@ const run = async () => {
       SELECT
         source.*,
         CASE
+          WHEN source.session_minutes > 0
+            AND source.imported_minutes > 0
+            AND source.source_choice = 'imported'
+            THEN source.imported_minutes
           WHEN source.session_minutes > 0 THEN source.session_minutes
           ELSE source.imported_minutes
         END AS worked_minutes
