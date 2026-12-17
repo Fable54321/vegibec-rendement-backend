@@ -161,11 +161,7 @@ BEGIN
       WHEN users.is_temporary_worker = TRUE THEN 3600
       ELSE 2400
     END,
-    users.id = 118 OR NOT EXISTS (
-      SELECT 1
-      FROM public.foreign_workers_info fwi
-      WHERE fwi.user_id = users.id
-    )
+    users.id = 118 OR users.is_temporary_worker IS NOT TRUE
   INTO overtime_threshold_minutes, is_banked_hours_eligible
   FROM public.users users
   WHERE users.id = target_user_id;
@@ -425,10 +421,8 @@ ON timesheets.public_holidays
 FOR EACH ROW
 EXECUTE FUNCTION timesheets.sync_public_holiday_overtime_weeks();
 
-CREATE OR REPLACE FUNCTION timesheets.refresh_all_user_overtime_weeks(
-  target_user_id integer
-)
-RETURNS void
+CREATE OR REPLACE FUNCTION timesheets.sync_user_holiday_overtime_weeks()
+RETURNS trigger
 LANGUAGE plpgsql
 AS $function$
 DECLARE
@@ -437,9 +431,7 @@ BEGIN
   FOR target_week IN
     SELECT date_trunc('week', ph.holiday_date)::date AS week_start
     FROM timesheets.public_holidays ph
-    JOIN public.users target_user
-      ON target_user.id = target_user_id
-    WHERE ph.holiday_date >= target_user.created_at::date
+    WHERE ph.holiday_date >= NEW.created_at::date
 
     UNION
 
@@ -448,37 +440,27 @@ BEGIN
       ws.start_time AT TIME ZONE 'America/Toronto'
     )::date AS week_start
     FROM timesheets.work_sessions ws
-    WHERE ws.user_id = target_user_id
+    WHERE ws.user_id = NEW.id
       AND ws.end_time IS NOT NULL
 
     UNION
 
     SELECT date_trunc('week', imported.week_end)::date AS week_start
     FROM timesheets.imported_weekly_hours imported
-    WHERE imported.user_id = target_user_id
+    WHERE imported.user_id = NEW.id
 
     UNION
 
     SELECT ow.week_start
     FROM timesheets.user_overtime_weeks ow
-    WHERE ow.user_id = target_user_id
+    WHERE ow.user_id = NEW.id
   LOOP
     PERFORM timesheets.refresh_user_overtime_week(
-      target_user_id,
+      NEW.id,
       target_week.week_start
     );
   END LOOP;
 
-  RETURN;
-END;
-$function$;
-
-CREATE OR REPLACE FUNCTION timesheets.sync_user_holiday_overtime_weeks()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $function$
-BEGIN
-  PERFORM timesheets.refresh_all_user_overtime_weeks(NEW.id);
   RETURN NULL;
 END;
 $function$;
@@ -487,42 +469,10 @@ DROP TRIGGER IF EXISTS sync_user_holiday_overtime_weeks
 ON public.users;
 
 CREATE TRIGGER sync_user_holiday_overtime_weeks
-AFTER INSERT OR UPDATE OF
-  uses_worksheet,
-  is_active,
-  is_temporary_worker
+AFTER INSERT OR UPDATE OF uses_worksheet, is_active, is_temporary_worker
 ON public.users
 FOR EACH ROW
 EXECUTE FUNCTION timesheets.sync_user_holiday_overtime_weeks();
-
-CREATE OR REPLACE FUNCTION timesheets.sync_foreign_worker_overtime_weeks()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $function$
-BEGIN
-  IF TG_OP <> 'INSERT' THEN
-    PERFORM timesheets.refresh_all_user_overtime_weeks(OLD.user_id::integer);
-  END IF;
-
-  IF TG_OP <> 'DELETE' AND (
-    TG_OP = 'INSERT'
-    OR NEW.user_id IS DISTINCT FROM OLD.user_id
-  ) THEN
-    PERFORM timesheets.refresh_all_user_overtime_weeks(NEW.user_id::integer);
-  END IF;
-
-  RETURN NULL;
-END;
-$function$;
-
-DROP TRIGGER IF EXISTS sync_foreign_worker_overtime_weeks
-ON public.foreign_workers_info;
-
-CREATE TRIGGER sync_foreign_worker_overtime_weeks
-AFTER INSERT OR DELETE OR UPDATE OF user_id
-ON public.foreign_workers_info
-FOR EACH ROW
-EXECUTE FUNCTION timesheets.sync_foreign_worker_overtime_weeks();
 
 -- Québec statutory holidays for the year currently covered by this app.
 -- Good Friday is used for the employer-selected Easter holiday.
