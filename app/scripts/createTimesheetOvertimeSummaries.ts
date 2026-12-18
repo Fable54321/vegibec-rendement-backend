@@ -97,9 +97,12 @@ const run = async () => {
       SELECT
         source.*,
         CASE
-          WHEN source.session_minutes > 0
-            AND source.imported_minutes > 0
-            AND source.source_choice = 'imported'
+          WHEN source.source_choice = 'imported'
+            AND EXISTS (
+              SELECT 1 FROM timesheets.imported_weekly_hours imported
+              WHERE imported.user_id = source.user_id
+                AND date_trunc('week', imported.week_end)::date = source.week_start
+            )
             THEN source.imported_minutes
           WHEN source.session_minutes > 0 THEN source.session_minutes
           ELSE source.imported_minutes

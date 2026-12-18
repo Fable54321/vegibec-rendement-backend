@@ -168,9 +168,12 @@ BEGIN
     AND choice.week_start = target_week_start;
 
   calculated_worked_minutes := CASE
-    WHEN calculated_session_minutes > 0
-      AND calculated_imported_minutes > 0
-      AND selected_hours_source = 'imported'
+    WHEN selected_hours_source = 'imported'
+      AND EXISTS (
+        SELECT 1 FROM timesheets.imported_weekly_hours imported
+        WHERE imported.user_id = target_user_id
+          AND date_trunc('week', imported.week_end)::date = target_week_start
+      )
       THEN calculated_imported_minutes
     WHEN calculated_session_minutes > 0 THEN calculated_session_minutes
     ELSE calculated_imported_minutes

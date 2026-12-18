@@ -1,8 +1,10 @@
 import { pool } from "../../db"
 import Router from "express"
 import { requireAppRole } from "../../middleware/auth";
+import manualWeeklyHoursRouter from "./manualWeeklyHours";
 
 const router = Router();
+router.use("/weekly-hours/users", manualWeeklyHoursRouter);
 
 
 const parseDateInput = (value: unknown): Date | null => {
