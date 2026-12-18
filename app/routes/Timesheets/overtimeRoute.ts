@@ -137,7 +137,7 @@ router.get("/", async (req, res) => {
 
 router.get(
   "/totals",
-  requireAppRole("time", ["admin", "dev"]),
+  requireAppRole("time", ["user","admin", "dev"]),
   async (req, res) => {
     try {
       const result = await pool.query(`
