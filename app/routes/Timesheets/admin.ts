@@ -52,6 +52,7 @@ router.get(
         LEFT JOIN public.foreign_workers_info fwi ON u.id = fwi.user_id
         LEFT JOIN user_app_roles uar ON u.id = uar.user_id
         LEFT JOIN apps a ON uar.app_id = a.id
+        WHERE u.uses_worksheet = TRUE
         GROUP BY u.id, fwi.matricula
         ORDER BY u.surname, u.name
       `);
